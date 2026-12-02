@@ -1,0 +1,115 @@
+name: Create pull request as Pstack GitHub App
+
+on:
+  workflow_dispatch:
+    inputs:
+      head:
+        description: Working branch in this repository
+        required: true
+        type: string
+      base:
+        description: Base branch. Defaults to main.
+        default: main
+        type: string
+      sha:
+        description: Expected HEAD commit SHA
+        required: true
+        type: string
+      title:
+        description: Pull request title
+        required: true
+        type: string
+      body:
+        description: Pull request description in Markdown
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: create-app-pr-${{ inputs.head }}
+
+jobs:
+  create:
+    if: github.event.repository.fork == false && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: pstack-pr-creation
+    steps:
+      - name: Require independent review
+        id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_HEAD: ${{ inputs.head }}
+          PR_BASE: ${{ inputs.base }}
+          PR_SHA: ${{ inputs.sha }}
+          REVIEW_APP_ID: ${{ vars.PSTACK_REVIEW_APP_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git check-ref-format "refs/heads/$PR_HEAD"
+          [[ "$PR_HEAD" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ && "$PR_HEAD" != main ]]
+          git check-ref-format "refs/heads/$PR_BASE"
+          [[ "$PR_BASE" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ && "$PR_BASE" != "$PR_HEAD" ]]
+          [[ "$PR_SHA" =~ ^[a-f0-9]{40}$ ]]
+          current_sha="$(gh api "repos/$GH_REPO/git/ref/heads/$PR_HEAD" --jq '.object.sha')"
+          if [[ "$current_sha" != "$PR_SHA" ]]; then
+            echo 'The working branch HEAD differs from the commit supplied for review.' >&2
+            exit 1
+          fi
+          [[ "$REVIEW_APP_ID" =~ ^[1-9][0-9]*$ ]]
+          base_sha="$(gh api "repos/$GH_REPO/git/ref/heads/$PR_BASE" --jq '.object.sha')"
+          review_scope="refs/heads/$PR_BASE:$base_sha"
+          gh api --paginate --method GET "repos/$GH_REPO/commits/$PR_SHA/check-runs" \
+            -f check_name=pstack/independent-review -f filter=all -f per_page=100 |
+            jq -se --argjson app "$REVIEW_APP_ID" --arg sha "$PR_SHA" --arg scope "$review_scope" '
+              [.[].check_runs[] | select(.app.id == $app and .name == "pstack/independent-review"
+                and .head_sha == $sha and .external_id == $scope)]
+              | max_by(.id) | .status == "completed" and .conclusion == "success"
+            ' > /dev/null || {
+              echo 'Independent review is missing for the requested head and current base.' >&2
+              exit 1
+            }
+          printf 'base_sha=%s\n' "$base_sha" >> "$GITHUB_OUTPUT"
+      - name: Issue repository-scoped App token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.PSTACK_APP_ID }}
+          private-key: ${{ secrets.PSTACK_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+      - name: Open pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_HEAD: ${{ inputs.head }}
+          PR_BASE: ${{ inputs.base }}
+          PR_SHA: ${{ inputs.sha }}
+          REVIEWED_BASE_SHA: ${{ steps.review.outputs.base_sha }}
+          PR_TITLE: ${{ inputs.title }}
+          PR_BODY: ${{ inputs.body }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          current_sha="$(gh api "repos/$GH_REPO/git/ref/heads/$PR_HEAD" --jq '.object.sha')"
+          if [[ "$current_sha" != "$PR_SHA" ]]; then
+            echo 'The working branch HEAD differs from the commit supplied for review.' >&2
+            exit 1
+          fi
+          base_sha="$(gh api "repos/$GH_REPO/git/ref/heads/$PR_BASE" --jq '.object.sha')"
+          if [[ "$base_sha" != "$REVIEWED_BASE_SHA" ]]; then
+            echo 'The base branch moved after review. Run the review gate again.' >&2
+            exit 1
+          fi
+          existing="$(gh pr list --repo "$GH_REPO" --base "$PR_BASE" --head "$PR_HEAD" --json url --jq '.[0].url // empty')"
+          if [[ -n "$existing" ]]; then
+            printf '%s\n' "$existing"
+            exit 0
+          fi
+          jq -n --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg title "$PR_TITLE" --arg body "$PR_BODY" \
+            '{base:$base,head:$head,title:$title,body:$body,draft:false}' |
+            gh api --method POST "repos/$GH_REPO/pulls" --input - --jq '.html_url'
