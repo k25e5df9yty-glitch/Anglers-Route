@@ -32,7 +32,24 @@ Android Gradle Plugin 8.7 系を互換性の基準に選定しました。公式
 
 Gradle からプロキシ経由で依存を取得する場合は、その環境のホストとポートを `$GRADLE_USER_HOME/gradle.properties` の `systemProp.https.proxyHost` と `systemProp.https.proxyPort` に設定します。Cloud でシステムの Java 信頼ストアが必要な場合は、同じファイルに `systemProp.javax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts` を追加します。
 
-Android プロジェクト追加時は、Gradle Wrapper を 8.9 で作成し、Wrapper 一式をリポジトリに含めます。Android SDK のライセンス同意が必要な場合は、内容を確認して `sdkmanager --licenses` を実行します。プロジェクトの APK 生成と GitHub Actions では `./gradlew assembleDebug` を使い、生成された APK を USB デバッグを有効にした Android 実機で検証します。
+### APK のビルドと実機確認
+
+```bash
+source ./android-env.sh
+./gradlew testDebugUnitTest lintDebug assembleDebug
+```
+
+GitHub Actions の Android ワークフローでも同じ Gradle タスクを実行し、デバッグ APK を `anglers-route-debug` として公開します。ローカルの出力先は `app/build/outputs/apk/debug/app-debug.apk` です。
+
+USB デバッグを有効にした Android 端末を接続して、次を実行します。
+
+```bash
+adb devices -l
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -W -n dev.anglersroute/.MainActivity
+```
+
+端末で `Anglers Route` が画面中央に表示されることを確認します。
 
 ### ブランチ運用
 
