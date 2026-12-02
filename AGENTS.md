@@ -12,4 +12,6 @@
 - PR は単独でレビュー・検証できる変更単位にする。未マージの先行 PR に依存するときだけ、その PR のブランチをベースにし、依存先を PR に明記する。
 - 依存する PR は親から順にマージする。親のマージ後、次の PR のベースを `main` に変更し、最新の `main` に載せ直して、マージ前に差分と検証結果を確認する。
 
+作業ブランチを push したら、`main` の [PR 作成ワークフロー](.github/workflows/create-pr.yml) を起動する。ブランチ名、検証した HEAD の SHA、タイトル、本文を渡す。PR は GitHub App 名義で作成される。
+
 Pstack の手順は [Opening a PR](.agents/pstack-upstream/skills/poteto-mode/playbooks/opening-a-pr.md) と [Shipping](.agents/pstack-upstream/skills/poteto-mode/playbooks/shipping.md) を参照する。
