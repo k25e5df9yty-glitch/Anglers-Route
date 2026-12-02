@@ -7,6 +7,10 @@ on:
         description: Working branch in this repository
         required: true
         type: string
+      base:
+        description: Base branch. Defaults to main.
+        default: main
+        type: string
       sha:
         description: Expected HEAD commit SHA
         required: true
@@ -44,6 +48,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           PR_HEAD: ${{ inputs.head }}
+          PR_BASE: ${{ inputs.base }}
           PR_SHA: ${{ inputs.sha }}
           PR_TITLE: ${{ inputs.title }}
           PR_BODY: ${{ inputs.body }}
@@ -52,17 +57,19 @@ jobs:
           set -euo pipefail
           git check-ref-format "refs/heads/$PR_HEAD"
           [[ "$PR_HEAD" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ && "$PR_HEAD" != main ]]
+          git check-ref-format "refs/heads/$PR_BASE"
+          [[ "$PR_BASE" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ && "$PR_BASE" != "$PR_HEAD" ]]
           [[ "$PR_SHA" =~ ^[a-f0-9]{40}$ ]]
           current_sha="$(gh api "repos/$GH_REPO/git/ref/heads/$PR_HEAD" --jq '.object.sha')"
           if [[ "$current_sha" != "$PR_SHA" ]]; then
             echo 'The working branch HEAD differs from the commit supplied for review.' >&2
             exit 1
           fi
-          existing="$(gh pr list --repo "$GH_REPO" --base main --head "$PR_HEAD" --json url --jq '.[0].url // empty')"
+          existing="$(gh pr list --repo "$GH_REPO" --base "$PR_BASE" --head "$PR_HEAD" --json url --jq '.[0].url // empty')"
           if [[ -n "$existing" ]]; then
             printf '%s\n' "$existing"
             exit 0
           fi
-          jq -n --arg head "$PR_HEAD" --arg title "$PR_TITLE" --arg body "$PR_BODY" \
-            '{base:"main",head:$head,title:$title,body:$body,draft:false}' |
+          jq -n --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg title "$PR_TITLE" --arg body "$PR_BODY" \
+            '{base:$base,head:$head,title:$title,body:$body,draft:false}' |
             gh api --method POST "repos/$GH_REPO/pulls" --input - --jq '.html_url'
