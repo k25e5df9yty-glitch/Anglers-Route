@@ -1,23 +1,39 @@
-# PR 作成前の独立レビューゲート
+# Cloud で行う PR 作成前レビュー
 
-レビュー担当者が承認した HEAD とベースの組み合わせを GitHub Checks に記録する。PR 作成ワークフローは、設定されたレビュー専用 App の成功チェックを確認してから PR 作成用トークンを発行する。どちらかのブランチが進んだ場合は、新しい組み合わせでレビューを行う。
+Codex Cloud 内で、実装に関わっていないエージェントがレビューする。指摘を修正したら再検証し、最終 HEAD とベースの組み合わせを再レビューする。
 
-## GitHub で初回設定する
+1. 独立レビュアーが合格を報告したら、その結果を次の形式の JSON に記録する。レビュー結果と PR 本文の原稿は作業ツリー外に置く。
+2. レビュー済みの作業ブランチを push する。Cloud で最新版の `main` からゲートを取得し、下記のコマンドで実行する。ローカル HEAD とリモートの HEAD・ベースがレビュー記録と一致するときだけ、`main` の PR 作成ワークフローを起動する。
+3. GitHub Actions は HEAD とベースを再確認し、`pstack-dev[bot]` 名義で PR を作成する。最終 Approve は人間が行う。
 
-| 設定先 | 設定 |
-| --- | --- |
-| レビュー専用 GitHub App | このリポジトリにのみインストール。Contents は読み取り、Checks は書き込み。PR 作成用 App とは別の App を使う。 |
-| Actions のリポジトリ変数 | `PSTACK_REVIEW_APP_ID` にレビュー専用 App の数値 ID を登録。 |
-| Environment `pstack-independent-review` | デプロイを `main` に限定し、独立レビュー結果を確認する人を Required reviewers に設定。`Prevent self-review` を有効にし、管理者による保護ルールのバイパスを無効にする。ここに `PSTACK_REVIEW_APP_PRIVATE_KEY` を登録。 |
-| Environment `pstack-pr-creation` | デプロイを `main` に限定。ここに `PSTACK_APP_PRIVATE_KEY` を登録し、移行後にリポジトリレベルの同名シークレットを削除。 |
-| Actions のリポジトリ変数 | 既存の `PSTACK_APP_ID` を使う。 |
+作業ブランチのディレクトリで、保護された `main` にあるゲートを実行する。
 
-Environment を作成してブランチ制限と承認者を設定してから、秘密鍵を登録する。レビュー用秘密鍵はレビュー Environment にのみ置く。PR 作成用の鍵がリポジトリレベルに残る間は、別のワークフローもその鍵を使える。
+```bash
+(
+    set -e
+    gate="$(mktemp)"
+    trap 'rm -f "$gate"' EXIT
+    git fetch origin main
+    git show FETCH_HEAD:scripts/open-reviewed-pr.sh > "$gate"
+    bash "$gate" "$review_json" "$title" "$body_file"
+)
+```
 
-## レビュー結果を記録して PR を開く
+レビュー記録の形式は次のとおり。
 
-1. 作業ブランチを push する。レビュー担当者に HEAD とベースの SHA を伝え、差分と検証結果を確認してもらう。
-2. 実装側のアカウントが Actions の **Record independent review** を `main` から実行する。確認済みの HEAD、ベースブランチ名、ベース SHA を入力する。起動者とも実装担当者とも別の承認者が、実行名に表示された HEAD、ベース名、ベース SHA を独立レビュー結果と照合して承認する。
-3. **Create pull request as Pstack GitHub App** を `main` から実行する。作業ブランチ名、同じ HEAD SHA、タイトル、本文を入力する。依存する PR では、レビューに使ったベースブランチ名も入力する。
+```json
+{
+  "verdict": "pass",
+  "base": "main",
+  "base_sha": "<レビュー時点のベースの40桁のSHA>",
+  "head_sha": "<レビューしたHEADの40桁のSHA>"
+}
+```
 
-このゲートは Bot の PR 作成経路に適用する。GitHub の画面や別の認証からの PR 作成、PR 作成後の push、マージ時の人間による Approve は GitHub の権限と Ruleset で管理する。
+Cloud のゲートはレビュー記録とコミットの一致を確認する。独立レビューの実施は Codex の作業手順で担保する。GitHub Actions を直接起動する権限は別途 GitHub 側で管理する。
+
+## GitHub の設定
+
+`pstack-pr-creation` Environment は `main` 限定のまま使う。`PSTACK_APP_ID` は Repository variable、`PSTACK_APP_PRIVATE_KEY` は同 Environment の secret に置く。
+
+Cloud ゲートへの切り替え後は、レビュー専用 App と `pstack-independent-review` Environment は PR 作成経路で使われない。GitHub Actions から GPT を呼び出す API キーは不要。
