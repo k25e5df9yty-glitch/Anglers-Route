@@ -51,6 +51,8 @@ adb shell am start -W -n dev.anglersroute/.MainActivity
 
 端末で `Anglers Route` が画面中央に表示されることを確認します。
 
+`adb install -r` で更新するには、端末に入っている APK と同じ署名鍵が必要です。Cloud と GitHub Actions のデバッグ APK は、ビルド環境ごとの鍵で署名されることがあります。`INSTALL_FAILED_UPDATE_INCOMPATIBLE` が出たら、同じ鍵で署名した APK を使ってください。既存のアプリデータを削除してよい場合は、端末から `dev.anglersroute` をアンインストールしてからインストールし直せます。
+
 ### ブランチ運用
 
 `main` を起点に、変更ごとの作業ブランチから PR を作成します。未マージの先行 PR に依存する場合だけ PR を積み重ね、親から順にマージします。作業手順は [AGENTS.md](AGENTS.md) に記載しています。
