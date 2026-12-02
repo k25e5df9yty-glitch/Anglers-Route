@@ -12,4 +12,12 @@
 - PR は単独でレビュー・検証できる変更単位にする。未マージの先行 PR に依存するときだけ、その PR のブランチをベースにし、依存先を PR に明記する。
 - 依存する PR は親から順にマージする。親のマージ後、次の PR のベースを `main` に変更し、最新の `main` に載せ直して、マージ前に差分と検証結果を確認する。
 
+## PR 作成前のレビューループ
+
+1. PR のベースから最終コミットまでの差分を、実装に関わっていないエージェントにレビューしてもらう。期待する動作、回帰、検証不足、公開してはいけない情報を確認する。
+2. 指摘を再現または検証し、対応が必要なものを修正する。該当するチェックを再実行し、修正後の差分を再レビューする。未解決の指摘や検証できなかった項目は明記する。
+3. マージを妨げる指摘が解消したら、独立レビュアーに最終 HEAD とベースの SHA を含む合格結果を記録してもらう。PR 本文に検証結果を記載する。作業ブランチを push し、[Cloud の PR 作成ゲート](docs/independent-review.md) を通して GitHub App 名義で PR を開く。
+
+独立レビューを実施できない場合は、PR を開く前に状況を報告する。GitHub 上の Approve は人間が行う。
+
 Pstack の手順は [Opening a PR](.agents/pstack-upstream/skills/poteto-mode/playbooks/opening-a-pr.md) と [Shipping](.agents/pstack-upstream/skills/poteto-mode/playbooks/shipping.md) を参照する。
