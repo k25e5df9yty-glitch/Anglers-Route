@@ -1,0 +1,58 @@
+name: Create pull request as Pstack GitHub App
+
+on:
+  push:
+    branches: [ops/pstack-bootstrap-android]
+
+permissions: {}
+
+concurrency:
+  group: bootstrap-pstack-android
+
+jobs:
+  create:
+    if: github.repository == 'k25e5df9yty-glitch/Anglers-Route'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {"head": "setup/android-starter", "sha": "b601e598cc59754ec0c204e82df0df4fd5c6d2d9", "title": "feat(android): add Compose starter and APK checks", "body": "## Why\n\nCloud と GitHub Actions で最小の Android アプリをビルドする。\n\n## What changed\n\n| 変更先 | 内容 |\n| --- | --- |\n| Android アプリ | Kotlin と Compose で「Anglers Route」を表示。パッケージは `dev.anglersroute`、API 23 以上に対応。 |\n| Gradle | SHA-256 を固定した Wrapper 8.9 を追加。JDK 17、AGP 8.7.3、コンパイル SDK 35 を使う。 |\n| GitHub Actions | PR で単体テストタスク、Lint、デバッグ APK ビルドを実行し、APK を成果物にする。 |\n| README | CLI ビルドと実機起動確認の手順を記載。 |\n\n```mermaid\nflowchart LR\n  A[\"PR\"] --> B[\"Gradle で Lint と APK ビルド\"] --> C[\"APK 成果物\"] --> D[\"実機で起動確認\"]\n```\n\n## Scope\n\n起動確認用の画面まで。釣行記録機能と単体テストケースは後続。\n\n## Verification\n\nCloud と GitHub Actions でビルドを確認する。実機確認は端末接続後。"}
+          - {"head": "ci/bot-pull-requests", "sha": "52e0b28e35c9f689021f566603c4ba83f906c763", "title": "ci(github): add reusable bot PR workflow", "body": "## Why\n\n今後の PR を GitHub App 名義で作成し、人間が承認できるようにする。\n\n## What changed\n\n| 変更先 | 内容 |\n| --- | --- |\n| `create-pr.yml` | `main` 上で手動実行し、ブランチの SHA を照合してから、GitHub App トークンで PR を作成する。 |\n| `AGENTS.md` | Codex の PR 作成手順を更新。 |\n\n## Blast Radius\n\n対象リポジトリの Contents 読み取りと Pull requests 書き込みだけをトークンに付与する。作業ブランチのコードは実行しない。\n\n## Verification\n\nYAML とシェル構文を確認し、`main` を作業ブランチとして拒否することを確認。同じジョブの一回限りの実行で PR 作成を検証する。"}
+    steps:
+      - name: Issue repository-scoped App token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.PSTACK_APP_ID }}
+          private-key: ${{ secrets.PSTACK_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+      - name: Open pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_HEAD: ${{ matrix.head }}
+          PR_SHA: ${{ matrix.sha }}
+          PR_TITLE: ${{ matrix.title }}
+          PR_BODY: ${{ matrix.body }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git check-ref-format "refs/heads/$PR_HEAD"
+          [[ "$PR_HEAD" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ && "$PR_HEAD" != main ]]
+          [[ "$PR_SHA" =~ ^[a-f0-9]{40}$ ]]
+          current_sha="$(gh api "repos/$GH_REPO/git/ref/heads/$PR_HEAD" --jq '.object.sha')"
+          if [[ "$current_sha" != "$PR_SHA" ]]; then
+            echo 'The working branch HEAD differs from the commit supplied for review.' >&2
+            exit 1
+          fi
+          existing="$(gh pr list --repo "$GH_REPO" --base main --head "$PR_HEAD" --json url --jq '.[0].url // empty')"
+          if [[ -n "$existing" ]]; then
+            printf '%s\n' "$existing"
+            exit 0
+          fi
+          jq -n --arg head "$PR_HEAD" --arg title "$PR_TITLE" --arg body "$PR_BODY" \
+            '{base:"main",head:$head,title:$title,body:$body,draft:false}' |
+            gh api --method POST "repos/$GH_REPO/pulls" --input - --jq '.html_url'
