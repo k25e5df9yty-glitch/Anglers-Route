@@ -1,1 +1,4 @@
 /.android-toolchain/
+/.gradle/
+**/build/
+/local.properties

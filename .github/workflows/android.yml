@@ -1,0 +1,29 @@
+name: Android
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Android toolchain
+        run: ./install-android.sh
+      - name: Run tests, lint, and assemble APK
+        run: |
+          source ./android-env.sh
+          ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+      - name: Upload debug APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: anglers-route-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
