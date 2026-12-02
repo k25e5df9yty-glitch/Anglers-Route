@@ -1,0 +1,57 @@
+name: Record independent review
+run-name: Independent review ${{ inputs.head }} against ${{ inputs.base }} at ${{ inputs.base_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      head:
+        description: Reviewed commit SHA
+        required: true
+        type: string
+      base:
+        description: Reviewed base branch
+        default: main
+        type: string
+      base_sha:
+        description: Reviewed base commit SHA
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  record:
+    if: github.event.repository.fork == false && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: pstack-independent-review
+    timeout-minutes: 5
+    steps:
+      - name: Issue review-only App token
+        id: reviewer
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.PSTACK_REVIEW_APP_ID }}
+          private-key: ${{ secrets.PSTACK_REVIEW_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-checks: write
+      - name: Record approved commit and base
+        env:
+          GH_TOKEN: ${{ steps.reviewer.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          REVIEWED_HEAD: ${{ inputs.head }}
+          REVIEWED_BASE: ${{ inputs.base }}
+          REVIEWED_BASE_SHA: ${{ inputs.base_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_HEAD" =~ ^[a-f0-9]{40}$ && "$REVIEWED_BASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git check-ref-format "refs/heads/$REVIEWED_BASE"
+          [[ "$REVIEWED_BASE" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ ]]
+          current_base="$(gh api "repos/$GH_REPO/git/ref/heads/$REVIEWED_BASE" --jq '.object.sha')"
+          if [[ "$current_base" != "$REVIEWED_BASE_SHA" ]]; then
+            echo 'The base branch no longer matches the reviewed commit.' >&2
+            exit 1
+          fi
+          jq -n --arg head "$REVIEWED_HEAD" --arg scope "refs/heads/$REVIEWED_BASE:$REVIEWED_BASE_SHA" \
+            '{name:"pstack/independent-review",head_sha:$head,external_id:$scope,status:"completed",conclusion:"success"}' |
+            gh api --method POST "repos/$GH_REPO/check-runs" --input - --jq '.html_url'
