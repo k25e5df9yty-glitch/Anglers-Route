@@ -32,6 +32,8 @@ kotlin {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.exifinterface:exifinterface:1.4.1")
     implementation("androidx.compose.foundation:foundation:1.7.8")
 }
