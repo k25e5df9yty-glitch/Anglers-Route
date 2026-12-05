@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -420,8 +421,17 @@ private fun RecordingScreen(
     var confirm by rememberSaveable { mutableStateOf(false) }
     val point by loadState<TrackPoint?>(null, active?.id, version) { active?.let { readPoint(it.id) } }
     val coordinate = point?.coordinate
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(active?.id, showConditions) {
+        if (active == null || !showConditions) return@LaunchedEffect
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(60_000L - now % 60_000L)
+        }
+    }
+    val tideDay = japanDayStart(now)
     val cell = coordinate?.let { (it.latitude * 10).toInt() to (it.longitude * 10).toInt() }
-    val conditions by loadState<CatchConditions?>(null, active?.id, showConditions, cell) {
+    val conditions by loadState<CatchConditions?>(null, active?.id, showConditions, cell, tideDay) {
         if (active != null && showConditions && coordinate != null) withContext(Dispatchers.IO) {
             runCatching { ConditionsProvider.fetch(System.currentTimeMillis(), coordinate) }.getOrNull()
         } else null
@@ -448,7 +458,8 @@ private fun RecordingScreen(
                 TextLine(conditions?.weather?.value ?: "天気 未取得", Muted)
                 TextLine(conditions?.wind?.value ?: "風 未取得", Muted)
                 TextLine(conditions?.tideName?.value ?: "潮名 未取得", Muted)
-                conditions?.tide?.takeIf { it.size > 1 }?.let { CurrentTide(it) }
+                conditions?.tide?.filter { it.at >= tideDay && it.at < tideDay + LIVE_TIDE_DAY_MS }
+                    ?.takeIf { it.size > 1 }?.let { CurrentTide(it, tideDay, now) }
             }
         }
         Action(if (active == null) "● 釣行を開始" else "■ 釣行を終了",
@@ -462,21 +473,28 @@ private fun RecordingScreen(
 }
 
 @Composable
-private fun CurrentTide(tide: List<TidePoint>) {
+private fun CurrentTide(tide: List<TidePoint>, day: Long, now: Long) {
     val min = tide.minOf { it.heightCm }
     val max = tide.maxOf { it.heightCm }
     val span = (max-min).coerceAtLeast(1.0)
-    val start = tide.first().at
-    val period = (tide.last().at-start).coerceAtLeast(1)
     androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(86.dp)) {
         val path = Path()
         tide.forEachIndexed { index, point ->
-            val x = (point.at-start).toFloat()/period*size.width
+            val x = liveTideDayFraction(point.at, day) * size.width
             val y = size.height - ((point.heightCm-min)/span).toFloat()*(size.height-4)
             if (index == 0 || point.at - tide[index - 1].at != 3_600_000L) path.moveTo(x,y) else path.lineTo(x,y)
         }
         drawPath(path, Blue, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+        val x = liveTideDayFraction(now, day) * size.width
+        drawLine(Color(0xFF9A4D19), androidx.compose.ui.geometry.Offset(x, 0f),
+            androidx.compose.ui.geometry.Offset(x, size.height), strokeWidth = 2.dp.toPx())
     }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        TextLine("0時", Muted)
+        TextLine("12時", Muted)
+        TextLine("24時", Muted)
+    }
+    TextLine("現在 " + japanDate(now, "HH:mm") + "（日本時間）", Color(0xFF9A4D19))
     TextLine("潮位 " + min.toInt() + "〜" + max.toInt() + " cm", Muted)
 }
 
