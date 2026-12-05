@@ -395,6 +395,7 @@ internal fun CatchDetail(
     conditions: CatchConditions?,
     trips: List<Trip>,
     onEdit: () -> Unit,
+    onDelete: () -> Unit,
     onBack: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -422,6 +423,7 @@ internal fun CatchDetail(
         GearKind.entries.forEach { kind -> Fact(kind.label, item.gear[kind] ?: "未記録") }
         CatchSection("メモ")
         CatchCaption(item.memo.ifBlank { "なし" })
+        DeleteAction("釣果を削除", "釣果とアプリ内の写真を削除します。端末の元写真は残ります。", onDelete)
     }
 }
 

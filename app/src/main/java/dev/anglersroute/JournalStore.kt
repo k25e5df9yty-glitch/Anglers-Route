@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
-class JournalStore private constructor(context: Context) :
+class JournalStore private constructor(private val context: Context) :
     SQLiteOpenHelper(context, "fishing-journal.db", null, 1) {
 
     private val preferences = context.getSharedPreferences("journal-settings", Context.MODE_PRIVATE)
@@ -102,13 +102,57 @@ class JournalStore private constructor(context: Context) :
         return id
     }
 
+    @Synchronized
+    fun deleteCatch(id: Long): Boolean {
+        val photo = query("SELECT photo FROM catches WHERE id=?", id) { it.string("photo") }.singleOrNull()
+            ?: return false
+        val shared = readableDatabase.rawQuery("SELECT 1 FROM catches WHERE photo=? AND id<>? LIMIT 1",
+            arrayOf(photo, id.toString())).use { it.moveToFirst() }
+        if (writableDatabase.delete("catches", "id=?", arrayOf(id.toString())) != 1) return false
+        if (!shared) runCatching { context.catchPhoto(photo)?.delete() }
+        changed()
+        return true
+    }
+
+    @Synchronized
+    fun deleteTrip(id: Long): Boolean {
+        val db = writableDatabase
+        val args = arrayOf(id.toString())
+        val deleted: Boolean
+        db.beginTransaction()
+        try {
+            val ended = db.rawQuery("SELECT 1 FROM trips WHERE id=? AND ended IS NOT NULL", args)
+                .use { it.moveToFirst() }
+            if (!ended) return false
+
+            db.execSQL("UPDATE catches SET trip=NULL WHERE trip=?", args)
+            db.execSQL("DELETE FROM points WHERE trip=?", args)
+            db.execSQL("DELETE FROM trip_conditions WHERE trip=?", args)
+            db.execSQL("DELETE FROM parking WHERE trip=?", args)
+            db.execSQL("DELETE FROM notes WHERE trip=?", args)
+            deleted = db.delete("trips", "id=? AND ended IS NOT NULL", args) == 1
+            if (deleted) db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (deleted) changed()
+        return deleted
+    }
+
+    fun deleteNote(tripId: Long, noteId: Long): Boolean {
+        val deleted = writableDatabase.delete("notes", "trip=? AND id=?",
+            arrayOf(tripId.toString(), noteId.toString())) == 1
+        if (deleted) changed()
+        return deleted
+    }
+
     fun conditions(id: Long): CatchConditions? =
         query("SELECT conditions FROM catches WHERE id=?", id) { row -> row.stringOrNull("conditions")?.let(::decodeConditions) }.firstOrNull()
 
     @Synchronized
     fun saveConditions(item: Catch, conditions: CatchConditions): Boolean {
         val current = query("SELECT * FROM catches WHERE id=?", item.id, read = Cursor::toCatch).singleOrNull()
-        if (current == null || current.at != item.at || current.coordinate != item.coordinate) return false
+        if (current == null || current.photo != item.photo || current.at != item.at || current.coordinate != item.coordinate) return false
         writableDatabase.update("catches", ContentValues().apply { put("conditions", encodeConditions(conditions)) },
             "id=?", arrayOf(item.id.toString()))
         changed()
@@ -124,9 +168,12 @@ class JournalStore private constructor(context: Context) :
     fun tripDayConditions(id: Long, day: Long): CatchConditions? =
         query("SELECT data FROM trip_conditions WHERE trip=? AND day=?", id, day) { decodeConditions(it.string("data")) }.singleOrNull()
 
-    fun saveTripConditions(id: Long, day: Long, conditions: CatchConditions) {
+    @Synchronized
+    fun saveTripConditions(trip: Trip, day: Long, conditions: CatchConditions) {
+        val expected = query("SELECT * FROM trips WHERE id=?", trip.id, read = Cursor::toTrip).singleOrNull()
+        if (expected?.startedAt != trip.startedAt || expected.endedAt != trip.endedAt) return
         writableDatabase.insertWithOnConflict("trip_conditions", null, ContentValues().apply {
-            put("trip", id); put("day", day); put("data", encodeConditions(conditions))
+            put("trip", trip.id); put("day", day); put("data", encodeConditions(conditions))
         }, SQLiteDatabase.CONFLICT_REPLACE)
         changed()
     }

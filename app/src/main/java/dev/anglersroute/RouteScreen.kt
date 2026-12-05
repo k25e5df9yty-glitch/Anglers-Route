@@ -124,6 +124,7 @@ fun RouteScreen(
     onOpenCatch: (Long) -> Unit,
     onSaveParking: (ParkingCandidate) -> Unit,
     onSaveNote: (PointNote) -> Unit,
+    onDeleteNote: (PointNote) -> Unit,
     onBack: () -> Unit,
 ) {
     val track = remember(points) { points.sortedBy(TrackPoint::at).distinctBy(TrackPoint::at) }
@@ -265,6 +266,7 @@ fun RouteScreen(
                 onSaveNote(it)
                 notePoint = null
             },
+            onDelete = { onDeleteNote(point); notePoint = null },
             onDismiss = { notePoint = null },
         )
     }
@@ -832,7 +834,7 @@ private fun ParkingDialog(
 }
 
 @Composable
-private fun PointNoteDialog(point: PointNote, onSave: (PointNote) -> Unit, onDismiss: () -> Unit) {
+private fun PointNoteDialog(point: PointNote, onSave: (PointNote) -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
     var text by remember(point) { mutableStateOf(point.text) }
     RouteDialog("位置メモ", onDismiss) {
         RouteText("${routeDateTime(point.at)} の実測位置")
@@ -853,6 +855,7 @@ private fun PointNoteDialog(point: PointNote, onSave: (PointNote) -> Unit, onDis
             onSave(point.copy(text = text.trim()))
         }, primary = true, enabled = text.isNotBlank())
         RouteButton("取り消し", onDismiss)
+        if (point.id != 0L) DeleteAction("地点メモを削除", "この地点のメモを削除します。", onDelete)
     }
 }
 
