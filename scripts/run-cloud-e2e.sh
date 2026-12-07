@@ -14,7 +14,6 @@ launch_avd=
 emulator_log=
 app=dev.anglersroute.e2e
 runner="$app.test/androidx.test.runner.AndroidJUnitRunner"
-test_class=dev.anglersroute.JournalEndToEndTest
 
 cleanup() {
     if [[ -n "$started_pid" ]]; then
@@ -92,21 +91,79 @@ if [[ "$("${target[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" != 1 || "$sd
 fi
 
 ./gradlew --no-daemon assembleE2e assembleE2eAndroidTest
-"${target[@]}" install -r -g app/build/outputs/apk/e2e/app-e2e.apk
+"${target[@]}" install -r app/build/outputs/apk/e2e/app-e2e.apk
 "${target[@]}" install -r app/build/outputs/apk/androidTest/e2e/app-e2e-androidTest.apk
-"${target[@]}" shell pm clear "$app" | tr -d '\r' | grep -Fxq Success
-"${target[@]}" shell pm grant "$app" android.permission.ACCESS_COARSE_LOCATION
-"${target[@]}" shell pm grant "$app" android.permission.ACCESS_FINE_LOCATION
 "${target[@]}" shell input keyevent KEYCODE_WAKEUP
 "${target[@]}" shell wm dismiss-keyguard
 
+reset_fixture() {
+    "${target[@]}" shell pm clear "$app" | tr -d '\r' | grep -Fxq Success || return 1
+    if [[ "${1:-}" == grant-location ]]; then
+        "${target[@]}" shell pm grant "$app" android.permission.ACCESS_COARSE_LOCATION || return 1
+        "${target[@]}" shell pm grant "$app" android.permission.ACCESS_FINE_LOCATION || return 1
+    fi
+}
+
+failures=()
+record_failure() {
+    failures+=("$1")
+    printf 'FAIL: %s\n' "$1" >&2
+}
+
 run_test() {
     local output
-    output=$("${target[@]}" shell am instrument -w -r -e class "$test_class#$1" "$runner")
+    output=$("${target[@]}" shell am instrument -w -r -e class "dev.anglersroute.$1" "$runner") || return 1
     printf '%s\n' "$output"
     grep -q '^OK (1 test)' <<<"$output"
 }
 
-run_test recordTripWithPhoto
-"${target[@]}" shell am force-stop "$app"
-run_test verifyTripAfterRelaunch
+run_isolated() {
+    local method=$1
+    if ! reset_fixture "${2:-}" || ! run_test "$method"; then
+        record_failure "$method"
+    fi
+}
+
+run_across_restart() {
+    local first=$1 second=$2
+    if reset_fixture "${3:-}" && run_test "$first"; then
+        if ! "${target[@]}" shell am force-stop "$app" || ! run_test "$second"; then
+            record_failure "$second"
+        fi
+    else
+        record_failure "$first (relaunch check skipped)"
+    fi
+}
+
+run_across_restart 'JournalEndToEndTest#recordTripWithPhoto' 'JournalEndToEndTest#verifyTripAfterRelaunch' grant-location
+run_across_restart 'SettingsRoutesEndToEndTest#recordingConditionsSettingSurvivesActivityRelaunch' \
+    'SettingsRoutesEndToEndTest#verifyRecordingConditionsAfterProcessRelaunch'
+
+for method in \
+    opensAndCancelsPhotoEditorFromEveryTab \
+    filtersClearsAndCancelsSearchFromBothLists \
+    calendarOpensSingleTripAndOffersChoiceForSharedDay \
+    tripEditsOnlyPersistWhenSaved \
+    rejectedLocationPermissionLeavesRecordingStoppedAndCanRetry; do
+    run_isolated "JournalNavigationEndToEndTest#$method"
+done
+
+for method in pickerCancelKeepsUnsavedEditor photoWithoutExifCanBeAttachedAndEdited rejectsInvalidMeasurements timelineSortsByCaptureTime; do
+    run_isolated "CatchRoutesEndToEndTest#$method"
+done
+
+for method in opensBothRouteEntrancesAndScrubsAcrossGpsGap addsAndEditsPointNoteAtRecordedPosition \
+    confirmsAndCorrectsParkingWithActualTrackPoints backgroundMapExplainsConsentAndCanBeCancelled; do
+    run_isolated "ActionRoutesEndToEndTest#$method"
+done
+
+for method in bluetoothPermissionDenialExplainsHowToSelectCar unpairedBluetoothAllowsClosingAndClearingCarSelection \
+    notificationPermissionDenialAndGrantAreReflectedInAndroid \
+    tackleCatalogRejectsDuplicatesAndKeepsHistoricalCatchAfterRemoval; do
+    run_isolated "SettingsRoutesEndToEndTest#$method"
+done
+
+if (( ${#failures[@]} > 0 )); then
+    printf '%s\n' 'Cloud E2E failures:' "${failures[@]}" >&2
+    exit 1
+fi

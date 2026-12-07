@@ -590,7 +590,7 @@ private fun JournalInput(label: String, value: String, set: (String) -> Unit, si
         TextLine(label, Muted)
         BasicTextField(value, set,
             Modifier.fillMaxWidth().heightIn(min = 48.dp).border(1.dp, Rule, RoundedCornerShape(6.dp))
-                .background(White).padding(11.dp), singleLine = singleLine, textStyle = TextStyle(Ink, 16.sp))
+                .background(White).semantics { contentDescription = label }.padding(11.dp), singleLine = singleLine, textStyle = TextStyle(Ink, 16.sp))
     }
 }
 
