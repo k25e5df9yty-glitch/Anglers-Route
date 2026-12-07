@@ -420,7 +420,7 @@ private fun TripDetail(trip: Trip, catches: List<Catch>, onSave: (String, String
                 Action("‹ 戻る", onBack, false)
                 RecordMenu("釣行", { editing = true },
                     "経路・駐車場所・地点メモを削除します。釣果と写真は「未整理」に戻します。",
-                    onDelete.takeIf { trip.endedAt != null })
+                    onDelete.takeIf { tripMenuAllowsDeletion(trip) })
             }
             Heading(japanDate(trip.startedAt,"yyyy年M月d日"))
             TextLine(japanDate(trip.startedAt,"HH:mm") + " – " + (trip.endedAt?.let { japanDate(it,"HH:mm") } ?: "記録中"), Muted)
@@ -660,37 +660,46 @@ internal fun <T> loadState(initial: T, vararg keys: Any?, load: suspend () -> T)
 
 @Composable
 internal fun RecordMenu(subject: String, onEdit: () -> Unit, deleteExplanation: String, onDelete: (() -> Unit)?) {
-    var expanded by remember { mutableStateOf(false) }
-    var confirm by rememberSaveable { mutableStateOf(false) }
+    var state by rememberSaveable { mutableStateOf(RecordMenuState.CLOSED) }
+    val canDelete = onDelete != null
+    fun dispatch(event: RecordMenuEvent) {
+        val transition = state.handle(event, canDelete)
+        state = transition.state
+        when (transition.action) {
+            RecordMenuAction.EDIT -> onEdit()
+            RecordMenuAction.DELETE -> onDelete?.invoke()
+            null -> Unit
+        }
+    }
     val danger = Color(0xFF892E2A)
     Box {
         Box(Modifier.size(48.dp).clip(RoundedCornerShape(24.dp))
             .semantics { contentDescription = subject + "の操作メニュー" }
-            .clickable(role = Role.Button) { expanded = !expanded }, contentAlignment = Alignment.Center) {
+            .clickable(role = Role.Button) { dispatch(RecordMenuEvent.TOGGLE) }, contentAlignment = Alignment.Center) {
             BasicText("⋮", style = TextStyle(Blue, 25.sp, FontWeight.Bold))
         }
-        if (expanded) Popup(
+        if (state == RecordMenuState.OPEN) Popup(
             alignment = Alignment.TopEnd,
             offset = IntOffset(0, with(LocalDensity.current) { 48.dp.roundToPx() }),
-            onDismissRequest = { expanded = false },
+            onDismissRequest = { dispatch(RecordMenuEvent.DISMISS) },
             properties = PopupProperties(focusable = true),
         ) {
             val shape = RoundedCornerShape(8.dp)
             Column(Modifier.width(164.dp).background(White, shape).border(1.dp, Rule, shape)) {
-                MenuOption("編集", Ink) { expanded = false; onEdit() }
-                if (onDelete != null) MenuOption("削除", danger) { expanded = false; confirm = true }
+                MenuOption("編集", Ink) { dispatch(RecordMenuEvent.EDIT) }
+                if (canDelete) MenuOption("削除", danger) { dispatch(RecordMenuEvent.REQUEST_DELETE) }
             }
         }
     }
-    if (confirm && onDelete != null) Dialog(onDismissRequest = { confirm = false }) {
+    if (state == RecordMenuState.CONFIRMING_DELETE && canDelete) Dialog(onDismissRequest = { dispatch(RecordMenuEvent.DISMISS) }) {
         Column(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(14.dp)).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Heading(subject + "を削除しますか？")
             TextLine(deleteExplanation, Muted)
-            Action("キャンセル", { confirm = false }, filled = false, modifier = Modifier.fillMaxWidth())
+            Action("キャンセル", { dispatch(RecordMenuEvent.DISMISS) }, filled = false, modifier = Modifier.fillMaxWidth())
             BasicText("削除する", Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(24.dp)).background(danger)
-                .clickable(role = Role.Button) { confirm = false; onDelete() }.padding(12.dp),
+                .clickable(role = Role.Button) { dispatch(RecordMenuEvent.CONFIRM_DELETE) }.padding(12.dp),
                 style = TextStyle(White, 14.sp, FontWeight.Bold, textAlign = TextAlign.Center))
         }
     }
