@@ -36,16 +36,20 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -412,15 +416,17 @@ private fun TripDetail(trip: Trip, catches: List<Catch>, onSave: (String, String
     if (editing) TripEditDialog(trip, onSave) { editing = false }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         item {
-            Action("‹ 戻る", onBack, false)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Action("‹ 戻る", onBack, false)
+                RecordMenu("釣行", { editing = true },
+                    "経路・駐車場所・地点メモを削除します。釣果と写真は「未整理」に戻します。",
+                    onDelete.takeIf { trip.endedAt != null })
+            }
             Heading(japanDate(trip.startedAt,"yyyy年M月d日"))
             TextLine(japanDate(trip.startedAt,"HH:mm") + " – " + (trip.endedAt?.let { japanDate(it,"HH:mm") } ?: "記録中"), Muted)
             TextLine(trip.place.ifBlank { "場所未設定" })
             TextLine(trip.memo.ifBlank { "釣行メモなし" }, Muted)
-            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Action("釣行を編集", { editing = true }, false)
-                Action("行動記録を見る", onRoute, false)
-            }
+            Action("行動記録を見る", onRoute, false)
             Divider()
             Heading("釣果")
         }
@@ -429,11 +435,7 @@ private fun TripDetail(trip: Trip, catches: List<Catch>, onSave: (String, String
             Action((catch.at?.let { japanDate(it,"HH:mm") } ?: "日時不明") + "　" + catch.species.ifBlank { "魚種不明" },
                 { onCatch(catch.id) }, false, Modifier.fillMaxWidth())
         }
-        if (trip.endedAt != null) item {
-            Divider()
-            DeleteAction("釣行を削除",
-                "経路・駐車場所・地点メモを削除します。釣果と写真は「未整理」に戻します。", onDelete)
-        }
+
     }
 }
 
@@ -657,22 +659,47 @@ internal fun <T> loadState(initial: T, vararg keys: Any?, load: suspend () -> T)
 }
 
 @Composable
-internal fun DeleteAction(label: String, explanation: String, onDelete: () -> Unit) {
+internal fun RecordMenu(subject: String, onEdit: () -> Unit, deleteExplanation: String, onDelete: (() -> Unit)?) {
+    var expanded by remember { mutableStateOf(false) }
     var confirm by rememberSaveable { mutableStateOf(false) }
     val danger = Color(0xFF892E2A)
-    BasicText(label, Modifier.heightIn(min = 48.dp)
-        .clickable(role = Role.Button) { confirm = true }.padding(horizontal = 8.dp, vertical = 13.dp),
-        style = TextStyle(danger, 14.sp, FontWeight.Bold))
-    if (confirm) Dialog(onDismissRequest = { confirm = false }) {
+    Box {
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(24.dp))
+            .semantics { contentDescription = subject + "の操作メニュー" }
+            .clickable(role = Role.Button) { expanded = !expanded }, contentAlignment = Alignment.Center) {
+            BasicText("⋮", style = TextStyle(Blue, 25.sp, FontWeight.Bold))
+        }
+        if (expanded) Popup(
+            alignment = Alignment.TopEnd,
+            offset = IntOffset(0, with(LocalDensity.current) { 48.dp.roundToPx() }),
+            onDismissRequest = { expanded = false },
+            properties = PopupProperties(focusable = true),
+        ) {
+            val shape = RoundedCornerShape(8.dp)
+            Column(Modifier.width(164.dp).background(White, shape).border(1.dp, Rule, shape)) {
+                MenuOption("編集", Ink) { expanded = false; onEdit() }
+                if (onDelete != null) MenuOption("削除", danger) { expanded = false; confirm = true }
+            }
+        }
+    }
+    if (confirm && onDelete != null) Dialog(onDismissRequest = { confirm = false }) {
         Column(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(14.dp)).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Heading(label + "しますか？")
-            TextLine(explanation, Muted)
+            Heading(subject + "を削除しますか？")
+            TextLine(deleteExplanation, Muted)
             Action("キャンセル", { confirm = false }, filled = false, modifier = Modifier.fillMaxWidth())
             BasicText("削除する", Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(24.dp)).background(danger)
                 .clickable(role = Role.Button) { confirm = false; onDelete() }.padding(12.dp),
                 style = TextStyle(White, 14.sp, FontWeight.Bold, textAlign = TextAlign.Center))
         }
+    }
+}
+
+@Composable
+private fun MenuOption(label: String, color: Color, onClick: () -> Unit) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+        .padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+        BasicText(label, style = TextStyle(color, 15.sp, FontWeight.Medium))
     }
 }

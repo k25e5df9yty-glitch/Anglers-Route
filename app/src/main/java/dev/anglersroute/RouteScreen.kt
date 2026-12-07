@@ -836,10 +836,23 @@ private fun ParkingDialog(
 
 @Composable
 private fun PointNoteDialog(point: PointNote, onSave: (PointNote) -> Boolean, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    var editing by rememberSaveable(point.id, point.at) { mutableStateOf(point.id == 0L) }
     var text by rememberSaveable(point.id, point.at) { mutableStateOf(point.text) }
     var failed by rememberSaveable(point.id, point.at) { mutableStateOf(false) }
-    RouteDialog(if (point.id == 0L) "地点メモを追加" else "地点メモを編集", onDismiss) {
+    val title = when {
+        point.id == 0L -> "地点メモを追加"
+        editing -> "地点メモを編集"
+        else -> "地点メモ"
+    }
+    RouteDialog(title, onDismiss, titleAction = {
+        if (!editing) RecordMenu("地点メモ", { editing = true }, "この地点のメモを削除します。", onDelete)
+    }) {
         RouteText("${routeDateTime(point.at)} の実測位置")
+        if (!editing) {
+            RouteText(point.text)
+            RouteButton("閉じる", onDismiss)
+            return@RouteDialog
+        }
         BasicTextField(
             value = text,
             onValueChange = { text = it },
@@ -858,19 +871,22 @@ private fun PointNoteDialog(point: PointNote, onSave: (PointNote) -> Boolean, on
             failed = !onSave(point.copy(text = text))
         }, primary = true, enabled = text.isNotBlank())
         RouteButton("取り消し", onDismiss)
-        if (point.id != 0L) DeleteAction("地点メモを削除", "この地点のメモを削除します。", onDelete)
     }
 }
 
 @Composable
-private fun RouteDialog(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+private fun RouteDialog(title: String, onDismiss: () -> Unit, titleAction: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().clip(RouteShape).background(Color.White)
                 .verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            RouteText(title, 19, strong = true)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                RouteText(title, 19, strong = true)
+                titleAction?.invoke()
+            }
             content()
         }
     }

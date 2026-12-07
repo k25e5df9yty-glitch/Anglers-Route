@@ -397,7 +397,10 @@ internal fun CatchDetail(
     onBack: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        CatchBack(onBack)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            CatchBack(onBack)
+            RecordMenu("釣果", onEdit, "釣果とアプリ内の写真を削除します。端末の元写真は残ります。", onDelete)
+        }
         CatchPhoto(item.photo, "${speciesName(item)}の写真", Modifier.fillMaxWidth().aspectRatio(1.55f).clip(CatchShape).background(PhotoSurface))
         CatchTitle(speciesName(item))
         CatchCaption(item.at?.let { japanDate(it, "yyyy/MM/dd HH:mm") + "（日本時間）" } ?: "撮影日時不明")
@@ -405,7 +408,6 @@ internal fun CatchDetail(
         item.coordinate?.let {
             Fact("位置", String.format(Locale.JAPAN, "%.5f, %.5f", it.latitude, it.longitude))
         }
-        CatchAction("編集する", onClick = onEdit)
         CatchSection("魚の詳細")
         Fact("全長", item.lengthCm?.let { "${number(it)} cm" } ?: "未記録")
         Fact("重さ", item.weightG?.let { "${number(it)} g" } ?: "未記録")
@@ -421,7 +423,6 @@ internal fun CatchDetail(
         GearKind.entries.forEach { kind -> Fact(kind.label, item.gear[kind] ?: "未記録") }
         CatchSection("メモ")
         CatchCaption(item.memo.ifBlank { "なし" })
-        DeleteAction("釣果を削除", "釣果とアプリ内の写真を削除します。端末の元写真は残ります。", onDelete)
     }
 }
 
