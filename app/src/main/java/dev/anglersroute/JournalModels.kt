@@ -82,3 +82,12 @@ internal fun photoRoutePosition(at: Long, previous: TrackPoint?, next: TrackPoin
         it.accuracyM <= 50 && kotlin.math.abs(it.at-at) <= ROUTE_GAP_MS / 2
     }.minByOrNull { kotlin.math.abs(it.at-at) }?.coordinate
 }
+
+internal fun catchEditCoordinate(
+    original: Catch?, tripId: Long?, at: Long?, photoChanged: Boolean, resolved: Coordinate?,
+): Coordinate? {
+    if (original != null && !photoChanged && original.tripId == tripId && original.at == at) {
+        return original.coordinate
+    }
+    return resolved
+}

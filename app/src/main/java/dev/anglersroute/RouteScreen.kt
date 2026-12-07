@@ -123,7 +123,7 @@ fun RouteScreen(
     conditions: CatchConditions?,
     onOpenCatch: (Long) -> Unit,
     onSaveParking: (ParkingCandidate) -> Unit,
-    onSaveNote: (PointNote) -> Unit,
+    onSaveNote: (PointNote) -> Boolean,
     onDeleteNote: (PointNote) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -262,9 +262,10 @@ fun RouteScreen(
     notePoint?.let { point ->
         PointNoteDialog(
             point,
-            onSave = {
-                onSaveNote(it)
-                notePoint = null
+            onSave = { note ->
+                val saved = onSaveNote(note)
+                if (saved) notePoint = null
+                saved
             },
             onDelete = { onDeleteNote(point); notePoint = null },
             onDismiss = { notePoint = null },
@@ -834,9 +835,10 @@ private fun ParkingDialog(
 }
 
 @Composable
-private fun PointNoteDialog(point: PointNote, onSave: (PointNote) -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
-    var text by remember(point) { mutableStateOf(point.text) }
-    RouteDialog("位置メモ", onDismiss) {
+private fun PointNoteDialog(point: PointNote, onSave: (PointNote) -> Boolean, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    var text by rememberSaveable(point.id, point.at) { mutableStateOf(point.text) }
+    var failed by rememberSaveable(point.id, point.at) { mutableStateOf(false) }
+    RouteDialog(if (point.id == 0L) "地点メモを追加" else "地点メモを編集", onDismiss) {
         RouteText("${routeDateTime(point.at)} の実測位置")
         BasicTextField(
             value = text,
@@ -851,8 +853,9 @@ private fun PointNoteDialog(point: PointNote, onSave: (PointNote) -> Unit, onDel
                 }
             },
         )
+        if (failed) RouteText("メモを保存できませんでした。", color = RouteMuted)
         RouteButton("メモを保存", {
-            onSave(point.copy(text = text.trim()))
+            failed = !onSave(point.copy(text = text))
         }, primary = true, enabled = text.isNotBlank())
         RouteButton("取り消し", onDismiss)
         if (point.id != 0L) DeleteAction("地点メモを削除", "この地点のメモを削除します。", onDelete)

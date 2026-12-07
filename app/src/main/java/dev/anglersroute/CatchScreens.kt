@@ -197,7 +197,7 @@ internal fun CatchEditor(
     val coordinate = if (photo.pending != null) photo.pending?.coordinate else originalPhoto?.coordinate
     fun association(): Pair<Long?, Coordinate?> {
         val selected = placement
-        return when (selected) {
+        val (tripId, location) = when (selected) {
             Placement.Automatic -> if (at != null) resolveTrip(at, coordinate) else null to coordinate
             Placement.Unassigned -> null to coordinate
             is Placement.TripId -> {
@@ -206,14 +206,12 @@ internal fun CatchEditor(
                 val track = if (coordinate == null && moment != null &&
                     moment in target.startedAt..(target.endedAt ?: System.currentTimeMillis())
                 ) nearestPoint(target.id, moment) else null
-                val unchanged = if (photo.pending == null && current != null && current.tripId == target.id && current.at == moment) {
-                    current.coordinate
-                } else null
-                target.id to (coordinate ?: track ?: unchanged)
+                target.id to (coordinate ?: track)
             }
         }
+        return tripId to catchEditCoordinate(current, tripId, at, photo.pending != null, location)
     }
-    val resolved = remember(at, coordinate, trips, placement, photo.pending) { association() }
+    val resolved = remember(current, at, coordinate, trips, placement, photo.pending) { association() }
     val trip = trips.find { it.id == resolved.first }
     val opened = current?.id != null
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {

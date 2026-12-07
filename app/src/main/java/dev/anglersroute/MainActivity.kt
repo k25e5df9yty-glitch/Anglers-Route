@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -227,7 +229,7 @@ private fun JournalApp(store: JournalStore) {
                 }
                 is Page.TripDetail -> tripIndex[page.id]?.let { trip ->
                     TripDetail(trip, catches.filter { it.tripId == trip.id },
-                        onSave = { place, memo -> store.updateTrip(trip.id, place, memo) },
+                        onSave = { place, memo -> runCatching { store.updateTrip(trip.id, place, memo) }.getOrDefault(false) },
                         onRoute = { pages.add(Page.Route(trip.id)) },
                         onDelete = {
                             if (runCatching { store.deleteTrip(trip.id) }.getOrDefault(false)) {
@@ -255,7 +257,7 @@ private fun JournalApp(store: JournalStore) {
                         RouteScreen(trip, it.points, associated, it.parking, it.notes, it.conditions,
                             { id -> pages.add(Page.Photo(id)) },
                             { candidate -> store.saveParking(trip.id, candidate) },
-                            { note -> store.saveNote(trip.id, note) },
+                            { note -> runCatching { store.saveNote(trip.id, note) }.getOrDefault(false) },
                             { note ->
                                 if (!runCatching { store.deleteNote(trip.id, note.id) }.getOrDefault(false)) {
                                     message = "地点メモを削除できませんでした。"
@@ -404,19 +406,19 @@ private fun MonthGrid(rows: List<Trip>, open: (Long) -> Unit) {
 }
 
 @Composable
-private fun TripDetail(trip: Trip, catches: List<Catch>, onSave: (String, String) -> Unit,
+private fun TripDetail(trip: Trip, catches: List<Catch>, onSave: (String, String) -> Boolean,
     onRoute: () -> Unit, onDelete: () -> Unit, onCatch: (Long) -> Unit, onBack: () -> Unit) {
-    var place by rememberSaveable(trip.id) { mutableStateOf(trip.place) }
-    var memo by rememberSaveable(trip.id) { mutableStateOf(trip.memo) }
+    var editing by rememberSaveable(trip.id) { mutableStateOf(false) }
+    if (editing) TripEditDialog(trip, onSave) { editing = false }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         item {
             Action("‹ 戻る", onBack, false)
             Heading(japanDate(trip.startedAt,"yyyy年M月d日"))
             TextLine(japanDate(trip.startedAt,"HH:mm") + " – " + (trip.endedAt?.let { japanDate(it,"HH:mm") } ?: "記録中"), Muted)
-            JournalInput("釣行場所", place, { place = it })
-            JournalInput("釣行メモ", memo, { memo = it }, singleLine = false)
+            TextLine(trip.place.ifBlank { "場所未設定" })
+            TextLine(trip.memo.ifBlank { "釣行メモなし" }, Muted)
             Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Action("変更を保存", { onSave(place,memo) })
+                Action("釣行を編集", { editing = true }, false)
                 Action("行動記録を見る", onRoute, false)
             }
             Divider()
@@ -431,6 +433,27 @@ private fun TripDetail(trip: Trip, catches: List<Catch>, onSave: (String, String
             Divider()
             DeleteAction("釣行を削除",
                 "経路・駐車場所・地点メモを削除します。釣果と写真は「未整理」に戻します。", onDelete)
+        }
+    }
+}
+
+@Composable
+private fun TripEditDialog(trip: Trip, onSave: (String, String) -> Boolean, dismiss: () -> Unit) {
+    var place by rememberSaveable(trip.id) { mutableStateOf(trip.place) }
+    var memo by rememberSaveable(trip.id) { mutableStateOf(trip.memo) }
+    var failed by rememberSaveable(trip.id) { mutableStateOf(false) }
+    Dialog(onDismissRequest = dismiss) {
+        Column(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(14.dp))
+            .verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Heading("釣行を編集")
+            JournalInput("釣行場所", place, { place = it })
+            JournalInput("釣行メモ", memo, { memo = it }, singleLine = false)
+            if (failed) TextLine("変更を保存できませんでした。", Muted)
+            Action("変更を保存", {
+                if (onSave(place, memo)) dismiss() else failed = true
+            }, modifier = Modifier.fillMaxWidth())
+            Action("キャンセル", dismiss, false, Modifier.fillMaxWidth())
         }
     }
 }
@@ -610,7 +633,7 @@ private fun JournalInput(label: String, value: String, set: (String) -> Unit, si
         TextLine(label, Muted)
         BasicTextField(value, set,
             Modifier.fillMaxWidth().heightIn(min = 48.dp).border(1.dp, Rule, RoundedCornerShape(6.dp))
-                .background(White).padding(11.dp), singleLine = singleLine, textStyle = TextStyle(Ink, 16.sp))
+                .background(White).semantics { contentDescription = label }.padding(11.dp), singleLine = singleLine, textStyle = TextStyle(Ink, 16.sp))
     }
 }
 

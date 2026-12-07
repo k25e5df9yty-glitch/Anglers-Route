@@ -63,11 +63,12 @@ class JournalStore private constructor(private val context: Context) :
         return result
     }
 
-    fun updateTrip(id: Long, place: String, memo: String) {
-        writableDatabase.update("trips", ContentValues().apply {
+    fun updateTrip(id: Long, place: String, memo: String): Boolean {
+        val saved = writableDatabase.update("trips", ContentValues().apply {
             put("place", place.trim()); put("memo", memo.trim())
-        }, "id=?", arrayOf(id.toString()))
-        changed()
+        }, "id=?", arrayOf(id.toString())) == 1
+        if (saved) changed()
+        return saved
     }
 
     @Synchronized
@@ -204,13 +205,20 @@ class JournalStore private constructor(private val context: Context) :
         PointNote(it.long("id"), it.long("at"), requireNotNull(it.coordinate()), it.string("text"))
     }
 
-    fun saveNote(id: Long, item: PointNote) {
-        val values = ContentValues().apply {
-            put("trip", id); put("at", item.at); coordinate(item.coordinate); put("text", item.text.trim())
+    fun saveNote(id: Long, item: PointNote): Boolean {
+        val text = item.text.trim()
+        if (text.isEmpty()) return false
+        val values = ContentValues().apply { put("text", text) }
+        val saved = if (item.id == 0L) {
+            values.put("trip", id)
+            values.put("at", item.at)
+            values.coordinate(item.coordinate)
+            writableDatabase.insertOrThrow("notes", null, values) != -1L
+        } else {
+            writableDatabase.update("notes", values, "trip=? AND id=?", arrayOf(id.toString(), item.id.toString())) == 1
         }
-        if (item.id == 0L) writableDatabase.insertOrThrow("notes", null, values)
-        else writableDatabase.update("notes", values, "trip=? AND id=?", arrayOf(id.toString(), item.id.toString()))
-        changed()
+        if (saved) changed()
+        return saved
     }
 
     fun tripVehicle(id: Long): String? =
