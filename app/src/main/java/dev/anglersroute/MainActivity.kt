@@ -1,22 +1,611 @@
 package dev.anglersroute
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                BasicText(stringResource(R.string.app_name))
+        enableEdgeToEdge()
+        val store = JournalStore.get(this)
+        ConditionsJob.ensureScheduled(this)
+        setContent { JournalApp(store) }
+    }
+}
+
+private val Blue = Color(0xFF1C529D)
+private val Ink = Color(0xFF182D3D)
+private val Muted = Color(0xFF465867)
+private val Rule = Color(0xFFD5DEEA)
+private val Paper = Color(0xFFFAF9F5)
+private val White = Color.White
+private val Tokyo = TimeZone.getTimeZone("Asia/Tokyo")
+
+internal fun japanDate(at: Long, pattern: String): String =
+    SimpleDateFormat(pattern, Locale.JAPAN).apply { timeZone = Tokyo }.format(at)
+
+private enum class Tab(val title: String, val icon: String) {
+    TIMELINE("タイムライン", "◷"), JOURNAL("釣行日誌", "▤"), RECORD("釣行", "◎"),
+    ROUTES("行動記録", "≡"), SETTINGS("設定", "⚙")
+}
+
+private sealed interface Page {
+    data object Home : Page
+    data class TripDetail(val id: Long) : Page
+    data class Route(val id: Long) : Page
+    data class Photo(val id: Long) : Page
+    data class Edit(val id: Long? = null) : Page
+    data object Gear : Page
+}
+
+private fun Page.savedKey(): String = when (this) {
+    Page.Home -> "home"
+    Page.Gear -> "gear"
+    is Page.TripDetail -> "trip:$id"
+    is Page.Route -> "route:$id"
+    is Page.Photo -> "photo:$id"
+    is Page.Edit -> "edit:" + (id?.toString() ?: "")
+}
+
+private fun pageFromKey(key: String): Page {
+    val id = key.substringAfter(':', "").toLongOrNull()
+    return when (key.substringBefore(':')) {
+        "gear" -> Page.Gear
+        "trip" -> Page.TripDetail(requireNotNull(id))
+        "route" -> Page.Route(requireNotNull(id))
+        "photo" -> Page.Photo(requireNotNull(id))
+        "edit" -> Page.Edit(id)
+        else -> Page.Home
+    }
+}
+
+@Composable
+private fun JournalApp(store: JournalStore) {
+    val context = LocalContext.current
+    val version by store.changes.collectAsState()
+    val snapshot by loadState<Pair<List<Trip>, List<Catch>>>(emptyList<Trip>() to emptyList(), version) {
+        withContext(Dispatchers.IO) { store.trips() to store.catches() }
+    }
+    val (trips, catches) = snapshot
+    val tripIndex = remember(trips) { trips.associateBy(Trip::id) }
+    val catchIndex = remember(catches) { catches.associateBy(Catch::id) }
+    val active = trips.firstOrNull { it.endedAt == null }
+    val recordingError by store.recordingError.collectAsState()
+    val recordingRunning by store.recordingRunning.collectAsState()
+    val catalog = remember(version) { store.catalog() }
+    var tab by rememberSaveable { mutableStateOf(Tab.JOURNAL) }
+    val pages = rememberSaveable(saver = listSaver(
+        save = { stack -> stack.map { it.savedKey() } },
+        restore = { saved -> mutableStateListOf<Page>().apply { addAll(saved.map(::pageFromKey)) } }
+    )) { mutableStateListOf<Page>() }
+    val routeState = rememberSaveableStateHolder()
+    val page = pages.lastOrNull() ?: Page.Home
+    val back: () -> Unit = { if (pages.isNotEmpty()) pages.removeAt(pages.lastIndex) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var search by rememberSaveable { mutableStateOf("") }
+    var searchDay by rememberSaveable { mutableStateOf("") }
+    var calendar by rememberSaveable { mutableStateOf(false) }
+
+    fun startRecording() {
+        runCatching {
+            store.beginTrip(System.currentTimeMillis())
+            RecordingService.start(context)
+        }.onFailure { store.setRecordingError("経路記録を開始できませんでした。釣行画面から再試行できます。") }
+    }
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted[Manifest.permission.ACCESS_FINE_LOCATION] == true) startRecording()
+        else message = "経路の記録には正確な位置情報の許可が必要です。"
+    }
+    val start: () -> Unit = {
+        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) startRecording()
+        else permissions.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+    }
+
+    BackHandler(pages.isNotEmpty() || showSearch) { if (showSearch) showSearch = false else back() }
+    Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicText("Anglers Route", Modifier.weight(1f), style = TextStyle(Blue, 19.sp, FontWeight.Bold))
+            if (page == Page.Home && (tab == Tab.JOURNAL || tab == Tab.ROUTES)) {
+                Action("検索", { showSearch = true }, filled = false)
+            }
+            if (page !is Page.Edit) Action("＋ 釣果追加", { pages.add(Page.Edit()) })
+        }
+        Divider()
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (page) {
+                Page.Home -> when (tab) {
+                    Tab.TIMELINE -> CatchTimeline(catches) { pages.add(Page.Photo(it)) }
+                    Tab.JOURNAL, Tab.ROUTES -> {
+                        val visible = remember(trips, catches, search, searchDay) {
+                            trips.filter { trip ->
+                                val day = japanDate(trip.startedAt, "yyyy-MM-dd")
+                                val text = listOf(trip.place, trip.memo) + catches.filter { it.tripId == trip.id }.flatMap {
+                                    listOf(it.species, it.memo) + it.gear.values
+                                }
+                                (searchDay.isBlank() || searchDay == day) && text.any { it.contains(search, ignoreCase = true) }
+                            }
+                        }
+                        TripList(visible, catches, calendar && tab == Tab.JOURNAL, tab == Tab.ROUTES,
+                            search.isNotBlank() || searchDay.isNotBlank(), { search = ""; searchDay = "" },
+                            { calendar = !calendar }) {
+                            pages.add(if (tab == Tab.JOURNAL) Page.TripDetail(it) else Page.Route(it))
+                        }
+                    }
+                    Tab.RECORD -> RecordingScreen(active, recordingError, recordingRunning, store.showConditions(),
+                        readPoint = { id -> withContext(Dispatchers.IO) { store.lastPoint(id) } }, version, start,
+                        stop = { expected ->
+                            if (store.finishTrip(expected.id, System.currentTimeMillis())) {
+                                RecordingService.stop(context)
+                                store.setRecordingError(null)
+                                ConditionsJob.ensureScheduled(context)
+                                tab = Tab.JOURNAL
+                                pages.add(Page.TripDetail(expected.id))
+                            }
+                        })
+                    Tab.SETTINGS -> SettingsScreen(store.carAddress(), store.showConditions(), store::setCarAddress,
+                        store::setShowConditions, onGear = { pages.add(Page.Gear) })
+                }
+                Page.Gear -> GearSettings(catalog, { kind, name -> store.updateGear(kind, name) },
+                    { kind, name -> store.updateGear(kind, name, remove = true) }, back)
+                is Page.Edit -> key(page.id) {
+                    val current = page.id?.let(catchIndex::get)
+                    if (page.id != null && current == null) {
+                        Column(Modifier.padding(18.dp)) { Action("‹ 戻る", back, false); TextLine("読み込み中") }
+                    } else CatchEditor(trips, current, catalog,
+                        resolveTrip = { at, coordinate -> store.resolveTrip(at, coordinate) },
+                        nearestPoint = store::nearestPoint,
+                        onAddGear = { kind, name -> store.updateGear(kind, name) },
+                        onSave = { item ->
+                            val id = store.saveCatch(item)
+                            ConditionsJob.ensureScheduled(context)
+                            back()
+                            if (pages.lastOrNull() != Page.Photo(id)) pages.add(Page.Photo(id))
+                        }, onBack = back)
+                }
+                is Page.Photo -> catchIndex[page.id]?.let { item ->
+                    val conditions by loadState<CatchConditions?>(null, page.id, version) {
+                        withContext(Dispatchers.IO) { store.conditions(page.id) }
+                    }
+                    CatchDetail(item, conditions, trips, { pages.add(Page.Edit(item.id)) }, back)
+                }
+                is Page.TripDetail -> tripIndex[page.id]?.let { trip ->
+                    TripDetail(trip, catches.filter { it.tripId == trip.id },
+                        onSave = { place, memo -> store.updateTrip(trip.id, place, memo) },
+                        onRoute = { pages.add(Page.Route(trip.id)) },
+                        onCatch = { pages.add(Page.Photo(it)) }, onBack = back)
+                }
+                is Page.Route -> tripIndex[page.id]?.let { trip ->
+                    val associated = catches.filter { it.tripId == trip.id }
+                    val route by loadState<RouteData?>(null, page.id, version) {
+                        withContext(Dispatchers.IO) {
+                            val points = store.points(trip.id)
+                            val routeConditions = store.tripConditions(trip.id)
+                            val catchConditions = associated.mapNotNull { store.conditions(it.id) }
+                            val environment = routeConditions?.takeIf { it.tide.isNotEmpty() }
+                                ?: catchConditions.firstOrNull { it.tide.isNotEmpty() }
+                                ?: routeConditions ?: catchConditions.firstOrNull()
+                            RouteData(points, store.parking(trip.id, points), store.notes(trip.id), environment)
+                        }
+                    }
+                    route?.let {
+                        routeState.SaveableStateProvider("route-" + trip.id) {
+                        RouteScreen(trip, it.points, associated, it.parking, it.notes, it.conditions,
+                            { id -> pages.add(Page.Photo(id)) },
+                            { candidate -> store.saveParking(trip.id, candidate) },
+                            { note -> store.saveNote(trip.id, note) }, back)
+                        }
+                    } ?: Column(Modifier.padding(18.dp)) { Action("‹ 戻る", back, false); TextLine("読み込み中") }
+                }
+            }
+        }
+        BottomMenu(tab) { next -> tab = next; pages.clear(); showSearch = false }
+    }
+    if (showSearch) SearchPanel(search, searchDay, { showSearch = false }) { query, day ->
+        search = query.trim()
+        searchDay = day.trim()
+        showSearch = false
+    }
+    message?.let { AlertPanel(it, "閉じる", { message = null }, null) }
+}
+
+private data class RouteData(
+    val points: List<TrackPoint>, val parking: List<ParkingCandidate>, val notes: List<PointNote>, val conditions: CatchConditions?
+)
+
+@Composable
+private fun BottomMenu(tab: Tab, change: (Tab) -> Unit) {
+    Spacer(Modifier.height(14.dp))
+    Row(Modifier.fillMaxWidth().background(Blue).selectableGroup()) {
+        Tab.entries.forEach { item ->
+            val selected = item == tab
+            Column(
+                Modifier.weight(1f).heightIn(min = 60.dp).drawBehind {
+                    if (selected) {
+                        val height = 15.dp.toPx()
+                        val wave = Path().apply {
+                            moveTo(0f, 0f)
+                            cubicTo(size.width * .22f, 0f, size.width * .23f, -height, size.width / 2, -height)
+                            cubicTo(size.width * .77f, -height, size.width * .78f, 0f, size.width, 0f)
+                            close()
+                        }
+                        drawPath(wave, Blue)
+                    }
+                }.selectable(selected, role = Role.Tab) { change(item) }.padding(horizontal = 1.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                val tint = if (selected) White else Color(0xFFE3EDFE)
+                BasicText(item.icon, style = TextStyle(tint, 20.sp))
+                BasicText(item.title, style = TextStyle(tint, 10.sp, if (selected) FontWeight.Bold else FontWeight.Medium,
+                    textAlign = TextAlign.Center))
             }
         }
     }
+}
+
+@Composable
+private fun TripList(
+    trips: List<Trip>, catches: List<Catch>, calendar: Boolean, routes: Boolean, filtered: Boolean,
+    clear: () -> Unit, toggleCalendar: () -> Unit, open: (Long) -> Unit
+) {
+    val counts = remember(catches) { catches.groupBy(Catch::tripId) }
+    val months = remember(trips) { trips.groupBy { japanDate(it.startedAt, "yyyy年 M月") } }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Heading(if (routes) "行動記録" else "釣行日誌")
+                if (!routes) Action(if (calendar) "一覧に戻る" else "カレンダー", toggleCalendar, false)
+            }
+        }
+        if (filtered) item { Action("絞り込みを解除", clear, false) }
+        if (trips.isEmpty()) item { TextLine(if (filtered) "該当する釣行がありません" else "釣行記録はまだありません", Muted) }
+        months.forEach { (month, rows) ->
+            item { BasicText(month, style = TextStyle(Blue, 15.sp, FontWeight.Bold)); Divider() }
+            if (calendar) item { MonthGrid(rows, open) }
+            if (!calendar) items(rows, key = Trip::id) { trip ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 62.dp).clickable(role = Role.Button) { open(trip.id) }
+                        .padding(vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText(japanDate(trip.startedAt,"d日"), Modifier.width(55.dp), style = TextStyle(Blue, 17.sp, FontWeight.Bold))
+                    Column(Modifier.weight(1f)) {
+                        BasicText(trip.place.ifBlank { "場所未設定" }, style = TextStyle(Ink, 16.sp, FontWeight.Bold))
+                        val summary = if (routes) japanDate(trip.startedAt,"HH:mm") + " – " +
+                            (trip.endedAt?.let { japanDate(it,"HH:mm") } ?: "記録中") else trip.memo
+                        if (summary.isNotBlank()) TextLine(summary, Muted)
+                    }
+                    val count = counts[trip.id].orEmpty().size
+                    TextLine(if (count == 0) "釣果なし" else "釣果 ${count}件", Muted)
+                }
+                Divider()
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthGrid(rows: List<Trip>, open: (Long) -> Unit) {
+    val start = remember(rows) {
+        Calendar.getInstance(Tokyo, Locale.JAPAN).apply { timeInMillis = rows.first().startedAt; set(Calendar.DAY_OF_MONTH, 1) }
+    }
+    val byDay = remember(rows) { rows.groupBy { japanDate(it.startedAt, "d").toInt() } }
+    val offset = start.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY
+    val days = start.getActualMaximum(Calendar.DAY_OF_MONTH)
+    var pickedDay by remember(rows) { mutableStateOf<Int?>(null) }
+    Column {
+        Row { "日月火水木金土".forEach { day -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { TextLine(day.toString(), Muted) } } }
+        repeat((days + offset + 6) / 7) { week ->
+            Row {
+                repeat(7) { col ->
+                    val day = week * 7 + col - offset + 1
+                    val recorded = byDay[day].orEmpty()
+                    val trip = recorded.singleOrNull()
+                    val cell = Modifier.weight(1f).height(48.dp)
+                    val modifier = if (recorded.isEmpty()) cell else cell.background(Color(0xFFE3ECF9))
+                        .clickable(role = Role.Button) {
+                            if (trip == null) pickedDay = day else open(trip.id)
+                        }
+                    Box(modifier, contentAlignment = Alignment.Center) {
+                        if (day in 1..days) TextLine(if (recorded.size > 1) "$day*" else day.toString(), if (recorded.isEmpty()) Muted else Blue)
+                    }
+                }
+            }
+        }
+    }
+    pickedDay?.let { day ->
+        Dialog(onDismissRequest = { pickedDay = null }) {
+            Column(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(14.dp))
+                .heightIn(max = 430.dp).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                Heading(day.toString() + "日の釣行")
+                byDay[day].orEmpty().forEach { trip ->
+                    Action(japanDate(trip.startedAt,"HH:mm") + " " + trip.place.ifBlank { "場所未設定" }, {
+                        pickedDay = null
+                        open(trip.id)
+                    }, false, Modifier.fillMaxWidth())
+                }
+                Action("閉じる", { pickedDay = null }, false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TripDetail(trip: Trip, catches: List<Catch>, onSave: (String, String) -> Unit,
+    onRoute: () -> Unit, onCatch: (Long) -> Unit, onBack: () -> Unit) {
+    var place by rememberSaveable(trip.id) { mutableStateOf(trip.place) }
+    var memo by rememberSaveable(trip.id) { mutableStateOf(trip.memo) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        item {
+            Action("‹ 戻る", onBack, false)
+            Heading(japanDate(trip.startedAt,"yyyy年M月d日"))
+            TextLine(japanDate(trip.startedAt,"HH:mm") + " – " + (trip.endedAt?.let { japanDate(it,"HH:mm") } ?: "記録中"), Muted)
+            JournalInput("釣行場所", place, { place = it })
+            JournalInput("釣行メモ", memo, { memo = it }, singleLine = false)
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Action("変更を保存", { onSave(place,memo) })
+                Action("行動記録を見る", onRoute, false)
+            }
+            Divider()
+            Heading("釣果")
+        }
+        if (catches.isEmpty()) item { TextLine("釣果なし", Muted) }
+        items(catches, key = Catch::id) { catch ->
+            Action((catch.at?.let { japanDate(it,"HH:mm") } ?: "日時不明") + "　" + catch.species.ifBlank { "魚種不明" },
+                { onCatch(catch.id) }, false, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun RecordingScreen(
+    active: Trip?, error: String?, running: Boolean, showConditions: Boolean, readPoint: suspend (Long) -> TrackPoint?,
+    version: Long, start: () -> Unit, stop: (Trip) -> Unit
+) {
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    val point by loadState<TrackPoint?>(null, active?.id, version) { active?.let { readPoint(it.id) } }
+    val coordinate = point?.coordinate
+    val cell = coordinate?.let { (it.latitude * 10).toInt() to (it.longitude * 10).toInt() }
+    val conditions by loadState<CatchConditions?>(null, active?.id, showConditions, cell) {
+        if (active != null && showConditions && coordinate != null) withContext(Dispatchers.IO) {
+            runCatching { ConditionsProvider.fetch(System.currentTimeMillis(), coordinate) }.getOrNull()
+        } else null
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Heading("釣行")
+            TextLine(when {
+                active == null -> "待機中"
+                running && error == null -> "記録中"
+                else -> "記録は中断中"
+            }, Blue)
+            active?.let {
+                BasicText(japanDate(it.startedAt, "HH:mm"), style = TextStyle(Ink, 39.sp, FontWeight.Bold))
+                TextLine("開始時刻・日本時間", Muted)
+                TextLine(point?.let { fix -> "最終測位 " + japanDate(fix.at, "HH:mm:ss") } ?: "測位を待っています", Muted)
+            }
+            if (error != null) TextLine(error, Color(0xFF8D342A))
+            if (active != null && !running) Action("記録を再試行", start, false)
+            if (showConditions && active != null) {
+                Divider()
+                TextLine("現在地付近の天気・風・潮", Blue)
+                TextLine(conditions?.weather?.value ?: "天気 未取得", Muted)
+                TextLine(conditions?.wind?.value ?: "風 未取得", Muted)
+                TextLine(conditions?.tideName?.value ?: "潮名 未取得", Muted)
+                conditions?.tide?.takeIf { it.size > 1 }?.let { CurrentTide(it) }
+            }
+        }
+        Action(if (active == null) "● 釣行を開始" else "■ 釣行を終了",
+            if (active == null) start else ({ confirm = true }), active == null,
+            Modifier.widthIn(max = 246.dp).fillMaxWidth().heightIn(min = 56.dp).align(Alignment.CenterHorizontally))
+    }
+    if (confirm && active != null) AlertPanel("釣行を終了しますか？", "終了して保存", {
+        confirm = false
+        stop(active)
+    }, { confirm = false })
+}
+
+@Composable
+private fun CurrentTide(tide: List<TidePoint>) {
+    val min = tide.minOf { it.heightCm }
+    val max = tide.maxOf { it.heightCm }
+    val span = (max-min).coerceAtLeast(1.0)
+    val start = tide.first().at
+    val period = (tide.last().at-start).coerceAtLeast(1)
+    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(86.dp)) {
+        val path = Path()
+        tide.forEachIndexed { index, point ->
+            val x = (point.at-start).toFloat()/period*size.width
+            val y = size.height - ((point.heightCm-min)/span).toFloat()*(size.height-4)
+            if (index == 0 || point.at - tide[index - 1].at != 3_600_000L) path.moveTo(x,y) else path.lineTo(x,y)
+        }
+        drawPath(path, Blue, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+    }
+    TextLine("潮位 " + min.toInt() + "〜" + max.toInt() + " cm", Muted)
+}
+
+@Composable
+private fun SettingsScreen(
+    carAddress: String?, conditions: Boolean, onCar: (String?) -> Unit,
+    onConditions: (Boolean) -> Unit, onGear: () -> Unit
+) {
+    val context = LocalContext.current
+    var list by remember { mutableStateOf<List<Pair<String,String>>?>(null) }
+    var bluetoothHelp by remember { mutableStateOf<String?>(null) }
+    @SuppressLint("MissingPermission")
+    fun showDevices() {
+        val devices = runCatching {
+            context.getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices.orEmpty()
+                .map { it.address to (it.name ?: "名称未設定") }.sortedBy { it.second }
+        }
+        list = devices.getOrDefault(emptyList())
+    }
+    val bluetoothPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) showDevices() else bluetoothHelp = "車を選ぶには付近のデバイスへのアクセスを許可してください。"
+    }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        item {
+            Heading("設定")
+            Action("車載Bluetoothを選ぶ", {
+                if (Build.VERSION.SDK_INT >= 31 &&
+                    context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                    bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                } else showDevices()
+            }, false)
+            TextLine(if (carAddress == null) "車載機器 未選択" else "車載機器 選択済み・次回の記録から適用", Muted)
+            bluetoothHelp?.let { TextLine(it, Muted) }
+            Divider()
+            Action(if (conditions) "記録中の天気・風・潮 オン" else "記録中の天気・風・潮 オフ", { onConditions(!conditions) }, false)
+            Action("タックルを管理", onGear, false)
+            if (Build.VERSION.SDK_INT >= 33) Action("記録中の通知を許可", {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }, false)
+            TextLine("表示時刻 日本時間", Muted)
+            TextLine("気象・海面水温の取得には、釣果の日時と付近のおおまかな座標を外部データ提供元に送ります。", Muted)
+        }
+    }
+    list?.let { devices ->
+        Dialog(onDismissRequest = { list = null }) {
+            Column(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(14.dp)).padding(16.dp)
+                .heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                Heading("車載Bluetooth")
+                if (devices.isEmpty()) TextLine("Androidの設定で車載機器とのペアリングを済ませてください。", Muted)
+                devices.forEach { (address,name) ->
+                    Action(if (address == carAddress) "✓ $name" else name, { onCar(address); list = null }, false)
+                }
+                Action("選択を解除", { onCar(null); list = null }, false)
+                Action("閉じる", { list = null }, false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchPanel(query: String, day: String, dismiss: () -> Unit, apply: (String,String) -> Unit) {
+    var keyword by remember { mutableStateOf(query) }
+    var date by remember { mutableStateOf(day) }
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Row(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxHeight().weight(4f).background(Paper).verticalScroll(rememberScrollState()).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Heading("釣行を検索")
+                JournalInput("場所・魚種・ルアー・メモ", keyword, { keyword = it })
+                JournalInput("釣行日（年-月-日）", date, { date = it })
+                Action("検索", { apply(keyword,date) })
+                Action("条件を解除", { apply("","") }, false)
+                Action("閉じる", dismiss, false)
+            }
+            Box(Modifier.fillMaxHeight().weight(1f).clickable(onClick = dismiss, onClickLabel = "検索を閉じる"))
+        }
+    }
+}
+
+@Composable
+private fun Heading(value: String) =
+    BasicText(value, style = TextStyle(Ink, 25.sp, FontWeight.Bold))
+
+@Composable
+private fun TextLine(value: String, color: Color = Ink) =
+    BasicText(value, style = TextStyle(color, 14.sp, lineHeight = 20.sp))
+
+@Composable
+private fun Divider() {
+    Spacer(Modifier.fillMaxWidth().height(1.dp).background(Rule))
+}
+
+@Composable
+private fun Action(label: String, action: () -> Unit, filled: Boolean = true, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(100)
+    Box(modifier.heightIn(min = 48.dp).clip(shape).background(if (filled) Blue else Color.Transparent)
+        .then(if (filled) Modifier else Modifier.border(1.dp, Blue, shape))
+        .clickable(role = Role.Button, onClick = action).padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center) {
+        BasicText(label, style = TextStyle(if (filled) White else Blue, 13.sp, FontWeight.Bold, textAlign = TextAlign.Center))
+    }
+}
+
+@Composable
+private fun JournalInput(label: String, value: String, set: (String) -> Unit, singleLine: Boolean = true) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        TextLine(label, Muted)
+        BasicTextField(value, set,
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).border(1.dp, Rule, RoundedCornerShape(6.dp))
+                .background(White).padding(11.dp), singleLine = singleLine, textStyle = TextStyle(Ink, 16.sp))
+    }
+}
+
+@Composable
+private fun AlertPanel(title: String, positive: String, onPositive: () -> Unit, cancel: (() -> Unit)?) {
+    Dialog(onDismissRequest = cancel ?: onPositive) {
+        Column(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(14.dp)).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Heading(title)
+            Action(positive, onPositive, modifier = Modifier.fillMaxWidth())
+            if (cancel != null) Action("記録を続ける", cancel, false, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+internal fun <T> loadState(initial: T, vararg keys: Any?, load: suspend () -> T): State<T> {
+    val result = remember { mutableStateOf(initial) }
+    LaunchedEffect(*keys) { result.value = load() }
+    return result
 }
