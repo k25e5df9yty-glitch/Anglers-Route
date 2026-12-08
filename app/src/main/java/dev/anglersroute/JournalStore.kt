@@ -11,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class JournalStore private constructor(private val context: Context) :
-    SQLiteOpenHelper(context, "fishing-journal.db", null, 1) {
+    SQLiteOpenHelper(context, "fishing-journal.db", null, 2) {
 
     private val preferences = context.getSharedPreferences("journal-settings", Context.MODE_PRIVATE)
     private val mutableChanges = MutableStateFlow(0L)
@@ -28,7 +28,7 @@ class JournalStore private constructor(private val context: Context) :
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE trips(id INTEGER PRIMARY KEY, started INTEGER NOT NULL, ended INTEGER, vehicle TEXT, place TEXT NOT NULL DEFAULT '', memo TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE trips(id INTEGER PRIMARY KEY, started INTEGER NOT NULL, ended INTEGER, vehicle TEXT, place TEXT NOT NULL DEFAULT '', memo TEXT NOT NULL DEFAULT '', route_deleted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE points(trip INTEGER NOT NULL REFERENCES trips(id), at INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, accuracy REAL NOT NULL, speed REAL, car TEXT NOT NULL, gap INTEGER NOT NULL, PRIMARY KEY(trip, at))")
         db.execSQL("CREATE TABLE trip_conditions(trip INTEGER NOT NULL REFERENCES trips(id), day INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(trip,day))")
         db.execSQL("CREATE TABLE catches(id INTEGER PRIMARY KEY, trip INTEGER REFERENCES trips(id), photo TEXT NOT NULL, at INTEGER, lat REAL, lon REAL, species TEXT NOT NULL, length REAL, weight REAL, water REAL, gear TEXT NOT NULL, memo TEXT NOT NULL, conditions TEXT)")
@@ -37,7 +37,9 @@ class JournalStore private constructor(private val context: Context) :
         db.execSQL("CREATE TABLE notes(id INTEGER PRIMARY KEY, trip INTEGER NOT NULL REFERENCES trips(id), at INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, text TEXT NOT NULL)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE trips ADD COLUMN route_deleted INTEGER NOT NULL DEFAULT 0")
+    }
 
     private fun changed() { synchronized(mutableChanges) { mutableChanges.value++ } }
 
@@ -88,16 +90,26 @@ class JournalStore private constructor(private val context: Context) :
 
     @Synchronized
     fun saveCatch(item: Catch): Long {
-        val previous = if (item.id == 0L) null else query("SELECT * FROM catches WHERE id=?", item.id, read = Cursor::toCatch).single()
-        val values = ContentValues().apply {
-            put("trip", item.tripId); put("photo", item.photo); put("at", item.at); coordinate(item.coordinate)
-            put("species", item.species.trim()); put("length", item.lengthCm); put("weight", item.weightG); put("water", item.waterTemperatureC)
-            put("gear", JSONObject(item.gear.mapKeys { it.key.name }).toString()); put("memo", item.memo.trim())
-            if (previous != null && (previous.at != item.at || previous.coordinate != item.coordinate)) putNull("conditions")
-        }
-        val id = if (previous == null) writableDatabase.insertOrThrow("catches", null, values) else {
-            check(writableDatabase.update("catches", values, "id=?", arrayOf(item.id.toString())) == 1)
-            item.id
+        val db = writableDatabase
+        val id: Long
+        db.beginTransaction()
+        try {
+            val previous = if (item.id == 0L) null else query("SELECT * FROM catches WHERE id=?", item.id, read = Cursor::toCatch).single()
+            val values = ContentValues().apply {
+                put("trip", item.tripId); put("photo", item.photo); put("at", item.at); coordinate(item.coordinate)
+                put("species", item.species.trim()); put("length", item.lengthCm); put("weight", item.weightG); put("water", item.waterTemperatureC)
+                put("gear", JSONObject(item.gear.mapKeys { it.key.name }).toString()); put("memo", item.memo.trim())
+                if (previous != null && (previous.at != item.at || previous.coordinate != item.coordinate)) putNull("conditions")
+            }
+            id = if (previous == null) db.insertOrThrow("catches", null, values) else {
+                check(db.update("catches", values, "id=?", arrayOf(item.id.toString())) == 1)
+                val previousTrip = previous.tripId
+                if (previousTrip != null && previousTrip != item.tripId) pruneTripWithoutRecords(db, previousTrip)
+                item.id
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
         changed()
         return id
@@ -105,14 +117,29 @@ class JournalStore private constructor(private val context: Context) :
 
     @Synchronized
     fun deleteCatch(id: Long): Boolean {
-        val photo = query("SELECT photo FROM catches WHERE id=?", id) { it.string("photo") }.singleOrNull()
-            ?: return false
-        val shared = readableDatabase.rawQuery("SELECT 1 FROM catches WHERE photo=? AND id<>? LIMIT 1",
-            arrayOf(photo, id.toString())).use { it.moveToFirst() }
-        if (writableDatabase.delete("catches", "id=?", arrayOf(id.toString())) != 1) return false
-        if (!shared) runCatching { context.catchPhoto(photo)?.delete() }
+        val db = writableDatabase
+        val item: Catch
+        val shared: Boolean
+        db.beginTransaction()
+        try {
+            item = query("SELECT * FROM catches WHERE id=?", id, read = Cursor::toCatch).singleOrNull()
+                ?: return false
+            shared = db.rawQuery("SELECT 1 FROM catches WHERE photo=? AND id<>? LIMIT 1",
+                arrayOf(item.photo, id.toString())).use { it.moveToFirst() }
+            if (db.delete("catches", "id=?", arrayOf(id.toString())) != 1) return false
+            item.tripId?.let { pruneTripWithoutRecords(db, it) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (!shared) runCatching { context.catchPhoto(item.photo)?.delete() }
         changed()
         return true
+    }
+
+    private fun pruneTripWithoutRecords(db: SQLiteDatabase, id: Long) {
+        db.delete("trips", "id=? AND ended IS NOT NULL AND route_deleted=1 AND NOT EXISTS (SELECT 1 FROM catches WHERE catches.trip=trips.id)",
+            arrayOf(id.toString()))
     }
 
     @Synchronized
@@ -127,10 +154,7 @@ class JournalStore private constructor(private val context: Context) :
             if (!ended) return false
 
             db.execSQL("UPDATE catches SET trip=NULL WHERE trip=?", args)
-            db.execSQL("DELETE FROM points WHERE trip=?", args)
-            db.execSQL("DELETE FROM trip_conditions WHERE trip=?", args)
-            db.execSQL("DELETE FROM parking WHERE trip=?", args)
-            db.execSQL("DELETE FROM notes WHERE trip=?", args)
+            deleteRouteData(db, args)
             deleted = db.delete("trips", "id=? AND ended IS NOT NULL", args) == 1
             if (deleted) db.setTransactionSuccessful()
         } finally {
@@ -138,6 +162,39 @@ class JournalStore private constructor(private val context: Context) :
         }
         if (deleted) changed()
         return deleted
+    }
+
+    @Synchronized
+    internal fun deleteRoute(id: Long): RouteDeletion? {
+        val db = writableDatabase
+        val args = arrayOf(id.toString())
+        val deletion: RouteDeletion
+        db.beginTransaction()
+        try {
+            val trip = query("SELECT * FROM trips WHERE id=?", id, read = Cursor::toTrip).singleOrNull()
+                ?: return null
+            val hasCatches = db.rawQuery("SELECT 1 FROM catches WHERE trip=? LIMIT 1", args)
+                .use { it.moveToFirst() }
+            deletion = trip.routeDeletion(hasCatches) ?: return null
+            deleteRouteData(db, args)
+            val affected = when (deletion) {
+                RouteDeletion.KEEP_TRIP -> db.update("trips", ContentValues().apply { put("route_deleted", 1) }, "id=?", args)
+                RouteDeletion.REMOVE_TRIP -> db.delete("trips", "id=?", args)
+            }
+            if (affected != 1) return null
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        changed()
+        return deletion
+    }
+
+    private fun deleteRouteData(db: SQLiteDatabase, args: Array<String>) {
+        db.execSQL("DELETE FROM points WHERE trip=?", args)
+        db.execSQL("DELETE FROM trip_conditions WHERE trip=?", args)
+        db.execSQL("DELETE FROM parking WHERE trip=?", args)
+        db.execSQL("DELETE FROM notes WHERE trip=?", args)
     }
 
     fun deleteNote(tripId: Long, noteId: Long): Boolean {
@@ -172,7 +229,7 @@ class JournalStore private constructor(private val context: Context) :
     @Synchronized
     fun saveTripConditions(trip: Trip, day: Long, conditions: CatchConditions) {
         val expected = query("SELECT * FROM trips WHERE id=?", trip.id, read = Cursor::toTrip).singleOrNull()
-        if (expected?.startedAt != trip.startedAt || expected.endedAt != trip.endedAt) return
+        if (expected?.startedAt != trip.startedAt || expected.endedAt != trip.endedAt || expected.routeDeleted) return
         writableDatabase.insertWithOnConflict("trip_conditions", null, ContentValues().apply {
             put("trip", trip.id); put("day", day); put("data", encodeConditions(conditions))
         }, SQLiteDatabase.CONFLICT_REPLACE)
@@ -193,7 +250,9 @@ class JournalStore private constructor(private val context: Context) :
             .values.filterNot { it.rejected }.sortedBy { it.at }
     }
 
+    @Synchronized
     fun saveParking(id: Long, item: ParkingCandidate) {
+        if (!hasRoute(id)) return
         writableDatabase.insertWithOnConflict("parking", null, ContentValues().apply {
             put("trip", id); put("at", item.at); coordinate(item.coordinate)
             put("confirmed", item.confirmed); put("rejected", item.rejected)
@@ -205,9 +264,10 @@ class JournalStore private constructor(private val context: Context) :
         PointNote(it.long("id"), it.long("at"), requireNotNull(it.coordinate()), it.string("text"))
     }
 
+    @Synchronized
     fun saveNote(id: Long, item: PointNote): Boolean {
         val text = item.text.trim()
-        if (text.isEmpty()) return false
+        if (text.isEmpty() || !hasRoute(id)) return false
         val values = ContentValues().apply { put("text", text) }
         val saved = if (item.id == 0L) {
             values.put("trip", id)
@@ -220,6 +280,9 @@ class JournalStore private constructor(private val context: Context) :
         if (saved) changed()
         return saved
     }
+
+    private fun hasRoute(id: Long): Boolean =
+        query("SELECT 1 FROM trips WHERE id=? AND route_deleted=0", id) { true }.isNotEmpty()
 
     fun tripVehicle(id: Long): String? =
         query("SELECT vehicle FROM trips WHERE id=?", id) { it.stringOrNull("vehicle") }.firstOrNull()
@@ -282,7 +345,7 @@ private fun Cursor.long(name: String) = getLong(getColumnIndexOrThrow(name))
 private fun Cursor.longOrNull(name: String) = getColumnIndexOrThrow(name).let { if (isNull(it)) null else getLong(it) }
 private fun Cursor.doubleOrNull(name: String) = getColumnIndexOrThrow(name).let { if (isNull(it)) null else getDouble(it) }
 private fun Cursor.coordinate(): Coordinate? = doubleOrNull("lat")?.let { lat -> doubleOrNull("lon")?.let { Coordinate(lat, it) } }
-private fun Cursor.toTrip() = Trip(long("id"), long("started"), longOrNull("ended"), string("place"), string("memo"))
+private fun Cursor.toTrip() = Trip(long("id"), long("started"), longOrNull("ended"), string("place"), string("memo"), long("route_deleted") == 1L)
 private fun Cursor.toPoint() = TrackPoint(long("at"), requireNotNull(coordinate()),
     requireNotNull(doubleOrNull("accuracy")).toFloat(), doubleOrNull("speed")?.toFloat(), CarState.valueOf(string("car")), long("gap") == 1L)
 private fun Cursor.toCatch(): Catch {

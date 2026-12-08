@@ -23,7 +23,16 @@ data class Trip(
     val endedAt: Long?,
     val place: String = "",
     val memo: String = "",
+    val routeDeleted: Boolean = false,
 )
+
+internal enum class RouteDeletion { KEEP_TRIP, REMOVE_TRIP }
+
+internal fun Trip.routeDeletion(hasCatches: Boolean): RouteDeletion? = when {
+    endedAt == null || routeDeleted -> null
+    hasCatches -> RouteDeletion.KEEP_TRIP
+    else -> RouteDeletion.REMOVE_TRIP
+}
 
 data class Catch(
     val id: Long = 0,

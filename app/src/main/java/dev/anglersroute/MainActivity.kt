@@ -141,6 +141,11 @@ private fun JournalApp(store: JournalStore) {
     var searchDay by rememberSaveable { mutableStateOf("") }
     var calendar by rememberSaveable { mutableStateOf(false) }
 
+    fun removeMissingTripFromBackStack(id: Long?) {
+        if (id == null || Page.TripDetail(id) !in pages) return
+        if (store.trips().none { it.id == id }) pages.removeAll { it == Page.TripDetail(id) }
+    }
+
     fun startRecording() {
         runCatching {
             store.beginTrip(System.currentTimeMillis())
@@ -184,7 +189,7 @@ private fun JournalApp(store: JournalStore) {
                                 (searchDay.isBlank() || searchDay == day) && text.any { it.contains(search, ignoreCase = true) }
                             }
                         }
-                        TripList(visible, catches, calendar && tab == Tab.JOURNAL, tab == Tab.ROUTES,
+                        TripList(visible.filterNot { tab == Tab.ROUTES && it.routeDeleted }, catches, calendar && tab == Tab.JOURNAL, tab == Tab.ROUTES,
                             search.isNotBlank() || searchDay.isNotBlank(), { search = ""; searchDay = "" },
                             { calendar = !calendar }) {
                             pages.add(if (tab == Tab.JOURNAL) Page.TripDetail(it) else Page.Route(it))
@@ -218,6 +223,7 @@ private fun JournalApp(store: JournalStore) {
                             val id = store.saveCatch(item)
                             ConditionsJob.ensureScheduled(context)
                             back()
+                            if (current?.tripId != item.tripId) removeMissingTripFromBackStack(current?.tripId)
                             if (pages.lastOrNull() != Page.Photo(id)) pages.add(Page.Photo(id))
                         }, onBack = back)
                 }
@@ -227,8 +233,10 @@ private fun JournalApp(store: JournalStore) {
                     }
                     CatchDetail(item, conditions, trips, onEdit = { pages.add(Page.Edit(item.id)) },
                         onDelete = {
-                            if (runCatching { store.deleteCatch(item.id) }.getOrDefault(false)) back()
-                            else message = "釣果を削除できませんでした。"
+                            if (runCatching { store.deleteCatch(item.id) }.getOrDefault(false)) {
+                                back()
+                                removeMissingTripFromBackStack(item.tripId)
+                            } else message = "釣果を削除できませんでした。"
                         }, onBack = back)
                 }
                 is Page.TripDetail -> tripIndex[page.id]?.let { trip ->
@@ -242,8 +250,10 @@ private fun JournalApp(store: JournalStore) {
                             } else message = "釣行を削除できませんでした。"
                         },
                         onCatch = { pages.add(Page.Photo(it)) }, onBack = back)
+                } ?: Column(Modifier.padding(18.dp)) {
+                    Action("‹ 戻る", back, false)
                 }
-                is Page.Route -> tripIndex[page.id]?.let { trip ->
+                is Page.Route -> tripIndex[page.id]?.takeUnless(Trip::routeDeleted)?.let { trip ->
                     val associated = catches.filter { it.tripId == trip.id }
                     val route by loadState<RouteData?>(null, page.id, version) {
                         withContext(Dispatchers.IO) {
@@ -267,9 +277,21 @@ private fun JournalApp(store: JournalStore) {
                                     message = "地点メモを削除できませんでした。"
                                 }
                             },
-                            back)
+                            onDelete = {
+                                val deletion = runCatching { store.deleteRoute(trip.id) }.getOrNull()
+                                if (deletion == null) {
+                                    message = "行動記録を削除できませんでした。"
+                                } else {
+                                    routeState.removeState(routeStateKey(trip))
+                                    back()
+                                    if (deletion == RouteDeletion.REMOVE_TRIP && pages.lastOrNull() == Page.TripDetail(trip.id)) back()
+                                }
+                            },
+                            onBack = back)
                         }
                     } ?: Column(Modifier.padding(18.dp)) { Action("‹ 戻る", back, false); TextLine("読み込み中") }
+                } ?: Column(Modifier.padding(18.dp)) {
+                    Action("‹ 戻る", back, false)
                 }
             }
         }
@@ -426,7 +448,7 @@ private fun TripDetail(trip: Trip, catches: List<Catch>, onSave: (String, String
             TextLine(japanDate(trip.startedAt,"HH:mm") + " – " + (trip.endedAt?.let { japanDate(it,"HH:mm") } ?: "記録中"), Muted)
             TextLine(trip.place.ifBlank { "場所未設定" })
             TextLine(trip.memo.ifBlank { "釣行メモなし" }, Muted)
-            Action("行動記録を見る", onRoute, false)
+            if (!trip.routeDeleted) Action("行動記録を見る", onRoute, false)
             Divider()
             Heading("釣果")
         }
@@ -659,14 +681,14 @@ internal fun <T> loadState(initial: T, vararg keys: Any?, load: suspend () -> T)
 }
 
 @Composable
-internal fun RecordMenu(subject: String, onEdit: () -> Unit, deleteExplanation: String, onDelete: (() -> Unit)?) {
+internal fun RecordMenu(subject: String, onEdit: (() -> Unit)?, deleteExplanation: String, onDelete: (() -> Unit)?) {
     var state by rememberSaveable { mutableStateOf(RecordMenuState.CLOSED) }
     val canDelete = onDelete != null
     fun dispatch(event: RecordMenuEvent) {
         val transition = state.handle(event, canDelete)
         state = transition.state
         when (transition.action) {
-            RecordMenuAction.EDIT -> onEdit()
+            RecordMenuAction.EDIT -> onEdit?.invoke()
             RecordMenuAction.DELETE -> onDelete?.invoke()
             null -> Unit
         }
@@ -686,7 +708,7 @@ internal fun RecordMenu(subject: String, onEdit: () -> Unit, deleteExplanation: 
         ) {
             val shape = RoundedCornerShape(8.dp)
             Column(Modifier.width(164.dp).background(White, shape).border(1.dp, Rule, shape)) {
-                MenuOption("編集", Ink) { dispatch(RecordMenuEvent.EDIT) }
+                if (onEdit != null) MenuOption("編集", Ink) { dispatch(RecordMenuEvent.EDIT) }
                 if (canDelete) MenuOption("削除", danger) { dispatch(RecordMenuEvent.REQUEST_DELETE) }
             }
         }

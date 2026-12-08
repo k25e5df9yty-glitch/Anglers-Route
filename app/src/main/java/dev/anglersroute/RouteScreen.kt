@@ -125,6 +125,7 @@ fun RouteScreen(
     onSaveParking: (ParkingCandidate) -> Unit,
     onSaveNote: (PointNote) -> Boolean,
     onDeleteNote: (PointNote) -> Unit,
+    onDelete: () -> Unit,
     onBack: () -> Unit,
 ) {
     val track = remember(points) { points.sortedBy(TrackPoint::at).distinctBy(TrackPoint::at) }
@@ -158,7 +159,12 @@ fun RouteScreen(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        RouteButton("‹ 戻る", onBack)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            RouteButton("‹ 戻る", onBack)
+            if (trip.endedAt != null) RecordMenu("行動記録", null,
+                "移動経路・駐車場所・地点メモを削除します。釣果と写真は残ります。釣果がない場合は、日誌の釣行も削除します。",
+                onDelete)
+        }
         RouteText("行動記録", 26, strong = true)
         RouteText(
             "${trip.place.ifBlank { "場所不明" }} · ${routeDateTime(trip.startedAt, "M月d日 HH:mm")}–" +
