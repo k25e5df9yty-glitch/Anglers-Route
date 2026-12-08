@@ -36,14 +36,20 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -136,6 +142,11 @@ private fun JournalApp(store: JournalStore) {
     var searchDay by rememberSaveable { mutableStateOf("") }
     var calendar by rememberSaveable { mutableStateOf(false) }
 
+    fun removeMissingTripFromBackStack(id: Long?) {
+        if (id == null || Page.TripDetail(id) !in pages) return
+        if (store.trips().none { it.id == id }) pages.removeAll { it == Page.TripDetail(id) }
+    }
+
     fun startRecording() {
         runCatching {
             store.beginTrip(System.currentTimeMillis())
@@ -179,7 +190,7 @@ private fun JournalApp(store: JournalStore) {
                                 (searchDay.isBlank() || searchDay == day) && text.any { it.contains(search, ignoreCase = true) }
                             }
                         }
-                        TripList(visible, catches, calendar && tab == Tab.JOURNAL, tab == Tab.ROUTES,
+                        TripList(visible.filterNot { tab == Tab.ROUTES && it.routeDeleted }, catches, calendar && tab == Tab.JOURNAL, tab == Tab.ROUTES,
                             search.isNotBlank() || searchDay.isNotBlank(), { search = ""; searchDay = "" },
                             { calendar = !calendar }) {
                             pages.add(if (tab == Tab.JOURNAL) Page.TripDetail(it) else Page.Route(it))
@@ -213,6 +224,7 @@ private fun JournalApp(store: JournalStore) {
                             val id = store.saveCatch(item)
                             ConditionsJob.ensureScheduled(context)
                             back()
+                            if (current?.tripId != item.tripId) removeMissingTripFromBackStack(current?.tripId)
                             if (pages.lastOrNull() != Page.Photo(id)) pages.add(Page.Photo(id))
                         }, onBack = back)
                 }
@@ -220,15 +232,29 @@ private fun JournalApp(store: JournalStore) {
                     val conditions by loadState<CatchConditions?>(null, page.id, version) {
                         withContext(Dispatchers.IO) { store.conditions(page.id) }
                     }
-                    CatchDetail(item, conditions, trips, { pages.add(Page.Edit(item.id)) }, back)
+                    CatchDetail(item, conditions, trips, onEdit = { pages.add(Page.Edit(item.id)) },
+                        onDelete = {
+                            if (runCatching { store.deleteCatch(item.id) }.getOrDefault(false)) {
+                                back()
+                                removeMissingTripFromBackStack(item.tripId)
+                            } else message = "釣果を削除できませんでした。"
+                        }, onBack = back)
                 }
                 is Page.TripDetail -> tripIndex[page.id]?.let { trip ->
                     TripDetail(trip, catches.filter { it.tripId == trip.id },
-                        onSave = { place, memo -> store.updateTrip(trip.id, place, memo) },
+                        onSave = { place, memo -> runCatching { store.updateTrip(trip.id, place, memo) }.getOrDefault(false) },
                         onRoute = { pages.add(Page.Route(trip.id)) },
+                        onDelete = {
+                            if (runCatching { store.deleteTrip(trip.id) }.getOrDefault(false)) {
+                                routeState.removeState(routeStateKey(trip))
+                                back()
+                            } else message = "釣行を削除できませんでした。"
+                        },
                         onCatch = { pages.add(Page.Photo(it)) }, onBack = back)
+                } ?: Column(Modifier.padding(18.dp)) {
+                    Action("‹ 戻る", back, false)
                 }
-                is Page.Route -> tripIndex[page.id]?.let { trip ->
+                is Page.Route -> tripIndex[page.id]?.takeUnless(Trip::routeDeleted)?.let { trip ->
                     val associated = catches.filter { it.tripId == trip.id }
                     val route by loadState<RouteData?>(null, page.id, version) {
                         withContext(Dispatchers.IO) {
@@ -242,13 +268,31 @@ private fun JournalApp(store: JournalStore) {
                         }
                     }
                     route?.let {
-                        routeState.SaveableStateProvider("route-" + trip.id) {
+                        routeState.SaveableStateProvider(routeStateKey(trip)) {
                         RouteScreen(trip, it.points, associated, it.parking, it.notes, it.conditions,
                             { id -> pages.add(Page.Photo(id)) },
                             { candidate -> store.saveParking(trip.id, candidate) },
-                            { note -> store.saveNote(trip.id, note) }, back)
+                            { note -> runCatching { store.saveNote(trip.id, note) }.getOrDefault(false) },
+                            { note ->
+                                if (!runCatching { store.deleteNote(trip.id, note.id) }.getOrDefault(false)) {
+                                    message = "地点メモを削除できませんでした。"
+                                }
+                            },
+                            onDelete = {
+                                val deletion = runCatching { store.deleteRoute(trip.id) }.getOrNull()
+                                if (deletion == null) {
+                                    message = "行動記録を削除できませんでした。"
+                                } else {
+                                    routeState.removeState(routeStateKey(trip))
+                                    back()
+                                    if (deletion == RouteDeletion.REMOVE_TRIP && pages.lastOrNull() == Page.TripDetail(trip.id)) back()
+                                }
+                            },
+                            onBack = back)
                         }
                     } ?: Column(Modifier.padding(18.dp)) { Action("‹ 戻る", back, false); TextLine("読み込み中") }
+                } ?: Column(Modifier.padding(18.dp)) {
+                    Action("‹ 戻る", back, false)
                 }
             }
         }
@@ -261,6 +305,8 @@ private fun JournalApp(store: JournalStore) {
     }
     message?.let { AlertPanel(it, "閉じる", { message = null }, null) }
 }
+
+private fun routeStateKey(trip: Trip): String = "route-" + trip.id + "-" + trip.startedAt
 
 private data class RouteData(
     val points: List<TrackPoint>, val parking: List<ParkingCandidate>, val notes: List<PointNote>, val conditions: CatchConditions?
@@ -387,21 +433,23 @@ private fun MonthGrid(rows: List<Trip>, open: (Long) -> Unit) {
 }
 
 @Composable
-private fun TripDetail(trip: Trip, catches: List<Catch>, onSave: (String, String) -> Unit,
-    onRoute: () -> Unit, onCatch: (Long) -> Unit, onBack: () -> Unit) {
-    var place by rememberSaveable(trip.id) { mutableStateOf(trip.place) }
-    var memo by rememberSaveable(trip.id) { mutableStateOf(trip.memo) }
+private fun TripDetail(trip: Trip, catches: List<Catch>, onSave: (String, String) -> Boolean,
+    onRoute: () -> Unit, onDelete: () -> Unit, onCatch: (Long) -> Unit, onBack: () -> Unit) {
+    var editing by rememberSaveable(trip.id) { mutableStateOf(false) }
+    if (editing) TripEditDialog(trip, onSave) { editing = false }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         item {
-            Action("‹ 戻る", onBack, false)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Action("‹ 戻る", onBack, false)
+                RecordMenu("釣行", { editing = true },
+                    "経路・駐車場所・地点メモを削除します。釣果と写真は「未整理」に戻します。",
+                    onDelete.takeIf { tripMenuAllowsDeletion(trip) })
+            }
             Heading(japanDate(trip.startedAt,"yyyy年M月d日"))
             TextLine(japanDate(trip.startedAt,"HH:mm") + " – " + (trip.endedAt?.let { japanDate(it,"HH:mm") } ?: "記録中"), Muted)
-            JournalInput("釣行場所", place, { place = it })
-            JournalInput("釣行メモ", memo, { memo = it }, singleLine = false)
-            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Action("変更を保存", { onSave(place,memo) })
-                Action("行動記録を見る", onRoute, false)
-            }
+            TextLine(trip.place.ifBlank { "場所未設定" })
+            TextLine(trip.memo.ifBlank { "釣行メモなし" }, Muted)
+            if (!trip.routeDeleted) Action("行動記録を見る", onRoute, false)
             Divider()
             Heading("釣果")
         }
@@ -409,6 +457,28 @@ private fun TripDetail(trip: Trip, catches: List<Catch>, onSave: (String, String
         items(catches, key = Catch::id) { catch ->
             Action((catch.at?.let { japanDate(it,"HH:mm") } ?: "日時不明") + "　" + catch.species.ifBlank { "魚種不明" },
                 { onCatch(catch.id) }, false, Modifier.fillMaxWidth())
+        }
+
+    }
+}
+
+@Composable
+private fun TripEditDialog(trip: Trip, onSave: (String, String) -> Boolean, dismiss: () -> Unit) {
+    var place by rememberSaveable(trip.id) { mutableStateOf(trip.place) }
+    var memo by rememberSaveable(trip.id) { mutableStateOf(trip.memo) }
+    var failed by rememberSaveable(trip.id) { mutableStateOf(false) }
+    Dialog(onDismissRequest = dismiss) {
+        Column(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(14.dp))
+            .verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Heading("釣行を編集")
+            JournalInput("釣行場所", place, { place = it })
+            JournalInput("釣行メモ", memo, { memo = it }, singleLine = false)
+            if (failed) TextLine("変更を保存できませんでした。", Muted)
+            Action("変更を保存", {
+                if (onSave(place, memo)) dismiss() else failed = true
+            }, modifier = Modifier.fillMaxWidth())
+            Action("キャンセル", dismiss, false, Modifier.fillMaxWidth())
         }
     }
 }
@@ -605,7 +675,7 @@ private fun JournalInput(label: String, value: String, set: (String) -> Unit, si
         TextLine(label, Muted)
         BasicTextField(value, set,
             Modifier.fillMaxWidth().heightIn(min = 48.dp).border(1.dp, Rule, RoundedCornerShape(6.dp))
-                .background(White).padding(11.dp), singleLine = singleLine, textStyle = TextStyle(Ink, 16.sp))
+                .background(White).semantics { contentDescription = label }.padding(11.dp), singleLine = singleLine, textStyle = TextStyle(Ink, 16.sp))
     }
 }
 
@@ -626,4 +696,59 @@ internal fun <T> loadState(initial: T, vararg keys: Any?, load: suspend () -> T)
     val result = remember { mutableStateOf(initial) }
     LaunchedEffect(*keys) { result.value = load() }
     return result
+}
+
+@Composable
+internal fun RecordMenu(subject: String, onEdit: (() -> Unit)?, deleteExplanation: String, onDelete: (() -> Unit)?) {
+    var state by rememberSaveable { mutableStateOf(RecordMenuState.CLOSED) }
+    val canDelete = onDelete != null
+    fun dispatch(event: RecordMenuEvent) {
+        val transition = state.handle(event, canDelete)
+        state = transition.state
+        when (transition.action) {
+            RecordMenuAction.EDIT -> onEdit?.invoke()
+            RecordMenuAction.DELETE -> onDelete?.invoke()
+            null -> Unit
+        }
+    }
+    val danger = Color(0xFF892E2A)
+    Box {
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(24.dp))
+            .semantics { contentDescription = subject + "の操作メニュー" }
+            .clickable(role = Role.Button) { dispatch(RecordMenuEvent.TOGGLE) }, contentAlignment = Alignment.Center) {
+            BasicText("⋮", style = TextStyle(Blue, 25.sp, FontWeight.Bold))
+        }
+        if (state == RecordMenuState.OPEN) Popup(
+            alignment = Alignment.TopEnd,
+            offset = IntOffset(0, with(LocalDensity.current) { 48.dp.roundToPx() }),
+            onDismissRequest = { dispatch(RecordMenuEvent.DISMISS) },
+            properties = PopupProperties(focusable = true),
+        ) {
+            val shape = RoundedCornerShape(8.dp)
+            Column(Modifier.width(164.dp).background(White, shape).border(1.dp, Rule, shape)) {
+                if (onEdit != null) MenuOption("編集", Ink) { dispatch(RecordMenuEvent.EDIT) }
+                if (canDelete) MenuOption("削除", danger) { dispatch(RecordMenuEvent.REQUEST_DELETE) }
+            }
+        }
+    }
+    if (state == RecordMenuState.CONFIRMING_DELETE && canDelete) Dialog(onDismissRequest = { dispatch(RecordMenuEvent.DISMISS) }) {
+        Column(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(14.dp)).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Heading(subject + "を削除しますか？")
+            TextLine(deleteExplanation, Muted)
+            Action("キャンセル", { dispatch(RecordMenuEvent.DISMISS) }, filled = false, modifier = Modifier.fillMaxWidth())
+            BasicText("削除する", Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(24.dp)).background(danger)
+                .clickable(role = Role.Button) { dispatch(RecordMenuEvent.CONFIRM_DELETE) }.padding(12.dp),
+                style = TextStyle(White, 14.sp, FontWeight.Bold, textAlign = TextAlign.Center))
+        }
+    }
+}
+
+@Composable
+private fun MenuOption(label: String, color: Color, onClick: () -> Unit) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+        .padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+        BasicText(label, style = TextStyle(color, 15.sp, FontWeight.Medium))
+    }
 }

@@ -123,7 +123,9 @@ fun RouteScreen(
     conditions: CatchConditions?,
     onOpenCatch: (Long) -> Unit,
     onSaveParking: (ParkingCandidate) -> Unit,
-    onSaveNote: (PointNote) -> Unit,
+    onSaveNote: (PointNote) -> Boolean,
+    onDeleteNote: (PointNote) -> Unit,
+    onDelete: () -> Unit,
     onBack: () -> Unit,
 ) {
     val track = remember(points) { points.sortedBy(TrackPoint::at).distinctBy(TrackPoint::at) }
@@ -157,7 +159,12 @@ fun RouteScreen(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        RouteButton("‹ 戻る", onBack)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            RouteButton("‹ 戻る", onBack)
+            if (trip.endedAt != null) RecordMenu("行動記録", null,
+                "移動経路・駐車場所・地点メモを削除します。釣果と写真は残ります。釣果がない場合は、日誌の釣行も削除します。",
+                onDelete)
+        }
         RouteText("行動記録", 26, strong = true)
         RouteText(
             "${trip.place.ifBlank { "場所不明" }} · ${routeDateTime(trip.startedAt, "M月d日 HH:mm")}–" +
@@ -261,10 +268,12 @@ fun RouteScreen(
     notePoint?.let { point ->
         PointNoteDialog(
             point,
-            onSave = {
-                onSaveNote(it)
-                notePoint = null
+            onSave = { note ->
+                val saved = onSaveNote(note)
+                if (saved) notePoint = null
+                saved
             },
+            onDelete = { onDeleteNote(point); notePoint = null },
             onDismiss = { notePoint = null },
         )
     }
@@ -832,10 +841,24 @@ private fun ParkingDialog(
 }
 
 @Composable
-private fun PointNoteDialog(point: PointNote, onSave: (PointNote) -> Unit, onDismiss: () -> Unit) {
-    var text by remember(point) { mutableStateOf(point.text) }
-    RouteDialog("位置メモ", onDismiss) {
+private fun PointNoteDialog(point: PointNote, onSave: (PointNote) -> Boolean, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    var editing by rememberSaveable(point.id, point.at) { mutableStateOf(point.id == 0L) }
+    var text by rememberSaveable(point.id, point.at) { mutableStateOf(point.text) }
+    var failed by rememberSaveable(point.id, point.at) { mutableStateOf(false) }
+    val title = when {
+        point.id == 0L -> "地点メモを追加"
+        editing -> "地点メモを編集"
+        else -> "地点メモ"
+    }
+    RouteDialog(title, onDismiss, titleAction = {
+        if (!editing) RecordMenu("地点メモ", { editing = true }, "この地点のメモを削除します。", onDelete)
+    }) {
         RouteText("${routeDateTime(point.at)} の実測位置")
+        if (!editing) {
+            RouteText(point.text)
+            RouteButton("閉じる", onDismiss)
+            return@RouteDialog
+        }
         BasicTextField(
             value = text,
             onValueChange = { text = it },
@@ -849,22 +872,27 @@ private fun PointNoteDialog(point: PointNote, onSave: (PointNote) -> Unit, onDis
                 }
             },
         )
+        if (failed) RouteText("メモを保存できませんでした。", color = RouteMuted)
         RouteButton("メモを保存", {
-            onSave(point.copy(text = text.trim()))
+            failed = !onSave(point.copy(text = text))
         }, primary = true, enabled = text.isNotBlank())
         RouteButton("取り消し", onDismiss)
     }
 }
 
 @Composable
-private fun RouteDialog(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+private fun RouteDialog(title: String, onDismiss: () -> Unit, titleAction: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().clip(RouteShape).background(Color.White)
                 .verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            RouteText(title, 19, strong = true)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                RouteText(title, 19, strong = true)
+                titleAction?.invoke()
+            }
             content()
         }
     }

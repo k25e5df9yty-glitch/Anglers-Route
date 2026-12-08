@@ -23,7 +23,16 @@ data class Trip(
     val endedAt: Long?,
     val place: String = "",
     val memo: String = "",
+    val routeDeleted: Boolean = false,
 )
+
+internal enum class RouteDeletion { KEEP_TRIP, REMOVE_TRIP }
+
+internal fun Trip.routeDeletion(hasCatches: Boolean): RouteDeletion? = when {
+    endedAt == null || routeDeleted -> null
+    hasCatches -> RouteDeletion.KEEP_TRIP
+    else -> RouteDeletion.REMOVE_TRIP
+}
 
 data class Catch(
     val id: Long = 0,
@@ -81,4 +90,13 @@ internal fun photoRoutePosition(at: Long, previous: TrackPoint?, next: TrackPoin
     return listOfNotNull(previous, next).asSequence().filter {
         it.accuracyM <= 50 && kotlin.math.abs(it.at-at) <= ROUTE_GAP_MS / 2
     }.minByOrNull { kotlin.math.abs(it.at-at) }?.coordinate
+}
+
+internal fun catchEditCoordinate(
+    original: Catch?, tripId: Long?, at: Long?, photoChanged: Boolean, resolved: Coordinate?,
+): Coordinate? {
+    if (original != null && !photoChanged && original.tripId == tripId && original.at == at) {
+        return original.coordinate
+    }
+    return resolved
 }
