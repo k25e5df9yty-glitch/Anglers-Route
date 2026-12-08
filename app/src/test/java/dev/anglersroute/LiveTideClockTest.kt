@@ -6,6 +6,24 @@ import org.junit.Test
 
 class LiveTideClockTest {
     @Test
+    fun heightAxisCoversFractionalExtremesAndMatchesLabeledGridLines() {
+        val axis = LiveTideHeightAxis(-3.4, 24.2)
+        assertEquals(listOf(-4, 4, 12, 20, 28), axis.ticksCm)
+        assertTrue(axis.fractionFromTop(24.2) in 0f..1f)
+        assertTrue(axis.fractionFromTop(-3.4) in 0f..1f)
+        assertEquals(0.25f, axis.fractionFromTop(20.0), 0f)
+        assertEquals(0.5f, axis.fractionFromTop(12.0), 0f)
+        assertEquals(0.75f, axis.fractionFromTop(4.0), 0f)
+    }
+
+    @Test
+    fun flatNegativeTideStillHasFiveDistinctLabels() {
+        val axis = LiveTideHeightAxis(-7.0, -7.0)
+        assertEquals(listOf(-9, -8, -7, -6, -5), axis.ticksCm)
+        assertEquals(0.5f, axis.fractionFromTop(-7.0), 0f)
+    }
+
+    @Test
     fun waitsOnlyUntilTheNextMinuteBoundary() {
         val midnight = 1_797_865_200_000L
         assertEquals(60_000L, millisUntilNextMinute(midnight))
@@ -14,7 +32,7 @@ class LiveTideClockTest {
     }
 
     @Test
-    fun gridMarksSixHourIntervalsAndEqualHeightDivisions() {
+    fun timeGridMarksSixHourIntervals() {
         val midnight = 1_797_865_200_000L
         val expectedTimes = listOf(0, 6, 12, 18, 24).map { hour ->
             liveTideDayFraction(midnight + hour * 3_600_000L, midnight)

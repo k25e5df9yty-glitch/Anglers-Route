@@ -44,7 +44,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -556,41 +558,55 @@ private fun RecordingScreen(
 
 @Composable
 private fun CurrentTide(tide: List<TidePoint>, day: Long, now: Long) {
-    val min = tide.minOf { it.heightCm }
-    val max = tide.maxOf { it.heightCm }
-    val span = (max - min).coerceAtLeast(1.0)
-    Canvas(Modifier.fillMaxWidth().height(86.dp)) {
+    val axis = remember(tide) { LiveTideHeightAxis(tide.minOf { it.heightCm }, tide.maxOf { it.heightCm }) }
+    val textMeasurer = rememberTextMeasurer()
+    val labelStyle = TextStyle(color = Muted, fontSize = 12.sp)
+    val tickLabels = axis.ticksCm.map { tick ->
+        tick to textMeasurer.measure("$tick cm", style = labelStyle, maxLines = 1, softWrap = false)
+    }
+    val density = LocalDensity.current
+    val labelWidth = with(density) { tickLabels.maxOf { it.second.size.width }.toDp() }
+    val labelHeight = with(density) { tickLabels.maxOf { it.second.size.height }.toDp() }
+    val labelGutter = labelWidth + 6.dp
+    val plotHeight = maxOf(86.dp, labelHeight * 4)
+    val axisDescription = "潮位目盛り " + axis.ticksCm.asReversed().joinToString("、") + " cm"
+    Canvas(Modifier.fillMaxWidth().height(plotHeight + labelHeight + 2.dp)
+        .semantics { contentDescription = axisDescription }) {
         val dataStroke = 2.dp.toPx()
         val gridStroke = 1.dp.toPx()
         val gridColor = Muted.copy(alpha = 0.35f)
-        val inset = (dataStroke / 2).coerceAtMost(size.minDimension / 2)
-        fun xAt(fraction: Float) = inset + fraction * (size.width - 2 * inset)
-        fun yAt(fraction: Float) = inset + fraction * (size.height - 2 * inset)
+        val right = size.width - dataStroke / 2
+        val left = labelGutter.toPx().coerceAtMost(right)
+        val top = (labelHeight.toPx() + dataStroke) / 2
+        fun xAt(fraction: Float) = left + fraction * (right - left)
+        fun yAt(fraction: Float) = top + fraction * (size.height - 2 * top)
 
         for (fraction in liveTideGridFractions) {
             val x = xAt(fraction)
-            val y = yAt(fraction)
             drawLine(gridColor, Offset(x, yAt(0f)), Offset(x, yAt(1f)), gridStroke)
-            drawLine(gridColor, Offset(xAt(0f), y), Offset(xAt(1f), y), gridStroke)
+        }
+        for ((tick, label) in tickLabels) {
+            val y = yAt(axis.fractionFromTop(tick.toDouble()))
+            drawLine(gridColor, Offset(left, y), Offset(right, y), gridStroke)
+            drawText(label, topLeft = Offset(left - 6.dp.toPx() - label.size.width, y - label.size.height / 2f))
         }
 
         val path = Path()
         tide.forEachIndexed { index, point ->
             val x = xAt(liveTideDayFraction(point.at, day))
-            val y = yAt(1f - ((point.heightCm - min) / span).toFloat())
+            val y = yAt(axis.fractionFromTop(point.heightCm))
             if (index == 0 || point.at - tide[index - 1].at != 3_600_000L) path.moveTo(x, y) else path.lineTo(x, y)
         }
         drawPath(path, Blue, style = Stroke(width = dataStroke))
         val x = xAt(liveTideDayFraction(now, day))
         drawLine(Color(0xFF9A4D19), Offset(x, yAt(0f)), Offset(x, yAt(1f)), dataStroke)
     }
-    Row(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth().padding(start = labelGutter, end = 1.dp)) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { TextLine("0時", Muted) }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { TextLine("12時", Muted) }
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { TextLine("24時", Muted) }
     }
     TextLine("橙線は現在時刻", Color(0xFF9A4D19))
-    TextLine("潮位 " + min.toInt() + "〜" + max.toInt() + " cm", Muted)
 }
 
 @Composable
