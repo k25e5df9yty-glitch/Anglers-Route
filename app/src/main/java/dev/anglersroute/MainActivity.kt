@@ -338,7 +338,8 @@ private fun BottomMenu(tab: Tab, change: (Tab) -> Unit) {
                         }
                         drawPath(wave, Blue)
                     }
-                }.selectable(selected, role = Role.Tab) { change(item) }.padding(horizontal = 1.dp),
+                }.selectable(selected, role = Role.Tab) { change(item) }
+                    .semantics { contentDescription = item.title }.padding(horizontal = 1.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
