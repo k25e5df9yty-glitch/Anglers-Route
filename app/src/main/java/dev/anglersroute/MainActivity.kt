@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,8 +34,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -546,23 +549,36 @@ private fun RecordingScreen(
 private fun CurrentTide(tide: List<TidePoint>, day: Long, now: Long) {
     val min = tide.minOf { it.heightCm }
     val max = tide.maxOf { it.heightCm }
-    val span = (max-min).coerceAtLeast(1.0)
-    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(86.dp)) {
+    val span = (max - min).coerceAtLeast(1.0)
+    Canvas(Modifier.fillMaxWidth().height(86.dp)) {
+        val dataStroke = 2.dp.toPx()
+        val gridStroke = 1.dp.toPx()
+        val gridColor = Muted.copy(alpha = 0.35f)
+        val inset = (dataStroke / 2).coerceAtMost(size.minDimension / 2)
+        fun xAt(fraction: Float) = inset + fraction * (size.width - 2 * inset)
+        fun yAt(fraction: Float) = inset + fraction * (size.height - 2 * inset)
+
+        for (fraction in liveTideGridFractions) {
+            val x = xAt(fraction)
+            val y = yAt(fraction)
+            drawLine(gridColor, Offset(x, yAt(0f)), Offset(x, yAt(1f)), gridStroke)
+            drawLine(gridColor, Offset(xAt(0f), y), Offset(xAt(1f), y), gridStroke)
+        }
+
         val path = Path()
         tide.forEachIndexed { index, point ->
-            val x = liveTideDayFraction(point.at, day) * size.width
-            val y = size.height - ((point.heightCm-min)/span).toFloat()*(size.height-4)
-            if (index == 0 || point.at - tide[index - 1].at != 3_600_000L) path.moveTo(x,y) else path.lineTo(x,y)
+            val x = xAt(liveTideDayFraction(point.at, day))
+            val y = yAt(1f - ((point.heightCm - min) / span).toFloat())
+            if (index == 0 || point.at - tide[index - 1].at != 3_600_000L) path.moveTo(x, y) else path.lineTo(x, y)
         }
-        drawPath(path, Blue, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
-        val x = liveTideDayFraction(now, day) * size.width
-        drawLine(Color(0xFF9A4D19), androidx.compose.ui.geometry.Offset(x, 0f),
-            androidx.compose.ui.geometry.Offset(x, size.height), strokeWidth = 2.dp.toPx())
+        drawPath(path, Blue, style = Stroke(width = dataStroke))
+        val x = xAt(liveTideDayFraction(now, day))
+        drawLine(Color(0xFF9A4D19), Offset(x, yAt(0f)), Offset(x, yAt(1f)), dataStroke)
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        TextLine("0時", Muted)
-        TextLine("12時", Muted)
-        TextLine("24時", Muted)
+    Row(Modifier.fillMaxWidth()) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { TextLine("0時", Muted) }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { TextLine("12時", Muted) }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { TextLine("24時", Muted) }
     }
     TextLine("現在 " + japanDate(now, "HH:mm") + "（日本時間）", Color(0xFF9A4D19))
     TextLine("潮位 " + min.toInt() + "〜" + max.toInt() + " cm", Muted)

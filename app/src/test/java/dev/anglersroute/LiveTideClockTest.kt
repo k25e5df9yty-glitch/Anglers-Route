@@ -6,6 +6,20 @@ import org.junit.Test
 
 class LiveTideClockTest {
     @Test
+    fun gridMarksSixHourIntervalsAndEqualHeightDivisions() {
+        val midnight = 1_797_865_200_000L
+        val expectedTimes = listOf(0, 6, 12, 18, 24).map { hour ->
+            liveTideDayFraction(midnight + hour * 3_600_000L, midnight)
+        }
+        assertEquals(expectedTimes, liveTideGridFractions)
+        assertEquals(0f, liveTideGridFractions.first(), 0f)
+        assertEquals(1f, liveTideGridFractions.last(), 0f)
+        liveTideGridFractions.zipWithNext().forEach { (first, second) ->
+            assertEquals(0.25f, second - first, 0f)
+        }
+    }
+
+    @Test
     fun alignsCurrentTimeWithTheEntireJapaneseDay() {
         val midnight = 1_797_865_200_000L
         assertEquals(0f, liveTideDayFraction(midnight, midnight), 0f)
