@@ -76,6 +76,8 @@ class JournalNavigationEndToEndTest : JournalUi() {
         click(By.text("閉じる"))
         click(By.text("6*"))
         click(By.textContains("E2E昼"))
+        click(By.desc("釣行の操作メニュー"))
+        click(By.text("編集"))
         await(By.desc("釣行場所"))
         assertEquals("E2E昼", await(By.desc("釣行場所")).text)
         click(By.textContains("戻る"))
@@ -88,10 +90,13 @@ class JournalNavigationEndToEndTest : JournalUi() {
         val trip = seedTrip(DAY_5, DAY_5 + 600_000, "E2E元の場所")
         openApp()
         click(By.textContains("E2E元の場所"))
+        click(By.desc("釣行の操作メニュー"))
+        click(By.text("編集"))
         await(By.desc("釣行場所")).text = "E2E未保存"
-        click(By.textContains("戻る"))
+        click(By.text("キャンセル"))
         assertEquals("E2E元の場所", store.trips().single { it.id == trip.id }.place)
-        click(By.textContains("E2E元の場所"))
+        click(By.desc("釣行の操作メニュー"))
+        click(By.text("編集"))
         await(By.desc("釣行場所")).text = "E2E保存済み"
         findOnPage(By.desc("釣行メモ")).text = "合成メモ"
         findOnPage(By.text("変更を保存")).click()

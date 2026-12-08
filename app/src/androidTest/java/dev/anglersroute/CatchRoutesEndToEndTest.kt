@@ -40,7 +40,7 @@ class CatchRoutesEndToEndTest : JournalUi() {
             findOnPage(By.text("撮影日時不明"))
             findOnPage(By.desc("魚種")).text = "未整理サンプル"
             findOnPage(By.text("保存")).click()
-            await(By.text("編集する"))
+            await(By.desc("釣果の操作メニュー"))
             val unassigned = store.catches().single()
             assertNull(unassigned.at)
             assertNull(unassigned.tripId)
@@ -49,7 +49,8 @@ class CatchRoutesEndToEndTest : JournalUi() {
             tab("タイムライン")
             findOnPage(By.text("未整理"))
             findOnPage(By.text("未整理サンプル")).click()
-            findOnPage(By.text("編集する")).click()
+            findOnPage(By.desc("釣果の操作メニュー")).click()
+            click(By.text("編集"))
             findOnPage(By.text("追加先を変更")).click()
             findOnPage(By.textContains(trip.place)).click()
             findOnPage(By.desc("魚種")).text = "手動登録サンプル"
@@ -57,7 +58,7 @@ class CatchRoutesEndToEndTest : JournalUi() {
             findOnPage(By.desc("重さ（g）")).text = "1200"
             findOnPage(By.desc("水温（℃・任意）")).text = "14.5"
             findOnPage(By.text("保存")).click()
-            await(By.text("編集する"))
+            await(By.desc("釣果の操作メニュー"))
             await(By.text("手動登録サンプル"))
             findOnPage(By.text("54.5 cm"))
             findOnPage(By.text("1200 g"))
@@ -118,7 +119,7 @@ class CatchRoutesEndToEndTest : JournalUi() {
                 assertTrue(older.visibleBounds.top < unknown.visibleBounds.top)
             }
             findOnPage(By.text("撮影日不明の釣果")).click()
-            await(By.text("編集する"))
+            await(By.desc("釣果の操作メニュー"))
             await(By.text("撮影日時不明"))
         } finally {
             context.contentResolver.delete(fixture, null, null)

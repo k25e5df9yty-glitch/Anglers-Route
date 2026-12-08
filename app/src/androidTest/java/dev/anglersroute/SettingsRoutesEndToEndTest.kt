@@ -102,7 +102,7 @@ class SettingsRoutesEndToEndTest : JournalUi() {
 
         tab("タイムライン")
         click(By.text(TEST_SPECIES))
-        await(By.text("編集する"))
+        await(By.desc("釣果の操作メニュー"))
         findOnPage(By.text(TEST_LURE))
         assertEquals(emptyList<String>(), store.catalog().getValue(GearKind.LURE))
     }

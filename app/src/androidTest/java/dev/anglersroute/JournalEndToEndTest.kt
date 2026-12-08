@@ -27,7 +27,7 @@ class JournalEndToEndTest : JournalUi() {
             findOnPage(By.text("写真を変更"))
             findOnPage(By.desc("魚種")).text = SAMPLE_SPECIES
             findOnPage(By.text("保存")).click()
-            await(By.text("編集する"))
+            await(By.desc("釣果の操作メニュー"))
             await(By.text(SAMPLE_SPECIES))
             val item = store.catches().single { it.species == SAMPLE_SPECIES }
             assertEquals(trip.id, item.tripId)
@@ -67,7 +67,7 @@ class JournalEndToEndTest : JournalUi() {
         })
         click(By.desc("タイムライン"))
         click(By.text(SAMPLE_SPECIES))
-        await(By.text("編集する"))
+        await(By.desc("釣果の操作メニュー"))
     }
 
     private companion object {

@@ -50,6 +50,8 @@ class ActionRoutesEndToEndTest : JournalUi() {
         assertEquals(first.coordinate, saved.coordinate)
 
         findOnPage(By.textContains("堤防の入口")).click()
+        click(By.desc("地点メモの操作メニュー"))
+        click(By.text("編集"))
         await(By.desc("メモの内容")).text = "堤防の東側"
         click(By.text("メモを保存"))
         findOnPage(By.textContains("堤防の東側"))
