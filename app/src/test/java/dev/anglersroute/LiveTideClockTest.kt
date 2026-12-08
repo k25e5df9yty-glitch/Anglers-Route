@@ -6,6 +6,14 @@ import org.junit.Test
 
 class LiveTideClockTest {
     @Test
+    fun waitsOnlyUntilTheNextMinuteBoundary() {
+        val midnight = 1_797_865_200_000L
+        assertEquals(60_000L, millisUntilNextMinute(midnight))
+        assertEquals(21_750L, millisUntilNextMinute(midnight + 38_250))
+        assertEquals(1L, millisUntilNextMinute(midnight - 1))
+    }
+
+    @Test
     fun gridMarksSixHourIntervalsAndEqualHeightDivisions() {
         val midnight = 1_797_865_200_000L
         val expectedTimes = listOf(0, 6, 12, 18, 24).map { hour ->

@@ -53,6 +53,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -495,11 +498,14 @@ private fun RecordingScreen(
     val point by loadState<TrackPoint?>(null, active?.id, version) { active?.let { readPoint(it.id) } }
     val coordinate = point?.coordinate
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(active?.id, showConditions) {
-        if (active == null || !showConditions) return@LaunchedEffect
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(60_000L - now % 60_000L)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val at = System.currentTimeMillis()
+                now = at
+                delay(millisUntilNextMinute(at))
+            }
         }
     }
     val tideDay = japanDayStart(now)
@@ -518,9 +524,12 @@ private fun RecordingScreen(
                 running && error == null -> "記録中"
                 else -> "記録は中断中"
             }, Blue)
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                BasicText(japanDate(now, "HH:mm"), style = TextStyle(Ink, 39.sp, FontWeight.Bold))
+                TextLine("現在時刻・日本時間", Muted)
+            }
             active?.let {
-                BasicText(japanDate(it.startedAt, "HH:mm"), style = TextStyle(Ink, 39.sp, FontWeight.Bold))
-                TextLine("開始時刻・日本時間", Muted)
+                TextLine("開始時刻 " + japanDate(it.startedAt, "HH:mm"), Muted)
                 TextLine(point?.let { fix -> "最終測位 " + japanDate(fix.at, "HH:mm:ss") } ?: "測位を待っています", Muted)
             }
             if (error != null) TextLine(error, Color(0xFF8D342A))
@@ -580,7 +589,7 @@ private fun CurrentTide(tide: List<TidePoint>, day: Long, now: Long) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { TextLine("12時", Muted) }
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { TextLine("24時", Muted) }
     }
-    TextLine("現在 " + japanDate(now, "HH:mm") + "（日本時間）", Color(0xFF9A4D19))
+    TextLine("橙線は現在時刻", Color(0xFF9A4D19))
     TextLine("潮位 " + min.toInt() + "〜" + max.toInt() + " cm", Muted)
 }
 
