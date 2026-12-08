@@ -62,7 +62,7 @@ class ConditionsJob : JobService() {
                 if (existing == null || existing.transientFailure()) {
                     val updated = ConditionsProvider.fetch(maxOf(day,trip.startedAt), coordinate)
                     currentCoroutineContext().ensureActive()
-                    store.saveTripConditions(trip.id, day, updated.mergeAvailable(existing))
+                    store.saveTripConditions(trip, day, updated.mergeAvailable(existing))
                     retry = retry || updated.transientFailure()
                 }
                 day += DAY_MS
