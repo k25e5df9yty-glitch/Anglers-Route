@@ -197,7 +197,7 @@ internal fun CatchEditor(
     val coordinate = if (photo.pending != null) photo.pending?.coordinate else originalPhoto?.coordinate
     fun association(): Pair<Long?, Coordinate?> {
         val selected = placement
-        return when (selected) {
+        val (tripId, location) = when (selected) {
             Placement.Automatic -> if (at != null) resolveTrip(at, coordinate) else null to coordinate
             Placement.Unassigned -> null to coordinate
             is Placement.TripId -> {
@@ -206,14 +206,12 @@ internal fun CatchEditor(
                 val track = if (coordinate == null && moment != null &&
                     moment in target.startedAt..(target.endedAt ?: System.currentTimeMillis())
                 ) nearestPoint(target.id, moment) else null
-                val unchanged = if (photo.pending == null && current != null && current.tripId == target.id && current.at == moment) {
-                    current.coordinate
-                } else null
-                target.id to (coordinate ?: track ?: unchanged)
+                target.id to (coordinate ?: track)
             }
         }
+        return tripId to catchEditCoordinate(current, tripId, at, photo.pending != null, location)
     }
-    val resolved = remember(at, coordinate, trips, placement, photo.pending) { association() }
+    val resolved = remember(current, at, coordinate, trips, placement, photo.pending) { association() }
     val trip = trips.find { it.id == resolved.first }
     val opened = current?.id != null
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -395,10 +393,14 @@ internal fun CatchDetail(
     conditions: CatchConditions?,
     trips: List<Trip>,
     onEdit: () -> Unit,
+    onDelete: () -> Unit,
     onBack: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        CatchBack(onBack)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            CatchBack(onBack)
+            RecordMenu("釣果", onEdit, "釣果とアプリ内の写真を削除します。端末の元写真は残ります。", onDelete)
+        }
         CatchPhoto(item.photo, "${speciesName(item)}の写真", Modifier.fillMaxWidth().aspectRatio(1.55f).clip(CatchShape).background(PhotoSurface))
         CatchTitle(speciesName(item))
         CatchCaption(item.at?.let { japanDate(it, "yyyy/MM/dd HH:mm") + "（日本時間）" } ?: "撮影日時不明")
@@ -406,7 +408,6 @@ internal fun CatchDetail(
         item.coordinate?.let {
             Fact("位置", String.format(Locale.JAPAN, "%.5f, %.5f", it.latitude, it.longitude))
         }
-        CatchAction("編集する", onClick = onEdit)
         CatchSection("魚の詳細")
         Fact("全長", item.lengthCm?.let { "${number(it)} cm" } ?: "未記録")
         Fact("重さ", item.weightG?.let { "${number(it)} g" } ?: "未記録")
