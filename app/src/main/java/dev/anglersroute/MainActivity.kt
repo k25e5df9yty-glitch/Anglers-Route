@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,15 +34,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -50,7 +55,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -491,8 +500,20 @@ private fun RecordingScreen(
     var confirm by rememberSaveable { mutableStateOf(false) }
     val point by loadState<TrackPoint?>(null, active?.id, version) { active?.let { readPoint(it.id) } }
     val coordinate = point?.coordinate
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val at = System.currentTimeMillis()
+                now = at
+                delay(millisUntilNextMinute(at))
+            }
+        }
+    }
+    val tideDay = japanDayStart(now)
     val cell = coordinate?.let { (it.latitude * 10).toInt() to (it.longitude * 10).toInt() }
-    val conditions by loadState<CatchConditions?>(null, active?.id, showConditions, cell) {
+    val conditions by loadState<CatchConditions?>(null, active?.id, showConditions, cell, tideDay) {
         if (active != null && showConditions && coordinate != null) withContext(Dispatchers.IO) {
             runCatching { ConditionsProvider.fetch(System.currentTimeMillis(), coordinate) }.getOrNull()
         } else null
@@ -506,9 +527,12 @@ private fun RecordingScreen(
                 running && error == null -> "記録中"
                 else -> "記録は中断中"
             }, Blue)
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                BasicText(japanDate(now, "HH:mm"), style = TextStyle(Ink, 39.sp, FontWeight.Bold))
+                TextLine("現在時刻・日本時間", Muted)
+            }
             active?.let {
-                BasicText(japanDate(it.startedAt, "HH:mm"), style = TextStyle(Ink, 39.sp, FontWeight.Bold))
-                TextLine("開始時刻・日本時間", Muted)
+                TextLine("開始時刻 " + japanDate(it.startedAt, "HH:mm"), Muted)
                 TextLine(point?.let { fix -> "最終測位 " + japanDate(fix.at, "HH:mm:ss") } ?: "測位を待っています", Muted)
             }
             if (error != null) TextLine(error, Color(0xFF8D342A))
@@ -519,7 +543,8 @@ private fun RecordingScreen(
                 TextLine(conditions?.weather?.value ?: "天気 未取得", Muted)
                 TextLine(conditions?.wind?.value ?: "風 未取得", Muted)
                 TextLine(conditions?.tideName?.value ?: "潮名 未取得", Muted)
-                conditions?.tide?.takeIf { it.size > 1 }?.let { CurrentTide(it) }
+                conditions?.tide?.filter { it.at >= tideDay && it.at < tideDay + LIVE_TIDE_DAY_MS }
+                    ?.takeIf { it.size > 1 }?.let { CurrentTide(it, tideDay, now) }
             }
         }
         Action(if (active == null) "● 釣行を開始" else "■ 釣行を終了",
@@ -533,22 +558,56 @@ private fun RecordingScreen(
 }
 
 @Composable
-private fun CurrentTide(tide: List<TidePoint>) {
-    val min = tide.minOf { it.heightCm }
-    val max = tide.maxOf { it.heightCm }
-    val span = (max-min).coerceAtLeast(1.0)
-    val start = tide.first().at
-    val period = (tide.last().at-start).coerceAtLeast(1)
-    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(86.dp)) {
+private fun CurrentTide(tide: List<TidePoint>, day: Long, now: Long) {
+    val axis = remember(tide) { LiveTideHeightAxis(tide.minOf { it.heightCm }, tide.maxOf { it.heightCm }) }
+    val textMeasurer = rememberTextMeasurer()
+    val labelStyle = TextStyle(color = Muted, fontSize = 12.sp)
+    val tickLabels = axis.ticksCm.map { tick ->
+        tick to textMeasurer.measure("$tick cm", style = labelStyle, maxLines = 1, softWrap = false)
+    }
+    val density = LocalDensity.current
+    val labelWidth = with(density) { tickLabels.maxOf { it.second.size.width }.toDp() }
+    val labelHeight = with(density) { tickLabels.maxOf { it.second.size.height }.toDp() }
+    val labelGutter = labelWidth + 6.dp
+    val plotHeight = maxOf(86.dp, labelHeight * 4)
+    val axisDescription = "潮位目盛り " + axis.ticksCm.asReversed().joinToString("、") + " cm"
+    Canvas(Modifier.fillMaxWidth().height(plotHeight + labelHeight + 2.dp)
+        .semantics { contentDescription = axisDescription }) {
+        val dataStroke = 2.dp.toPx()
+        val gridStroke = 1.dp.toPx()
+        val gridColor = Muted.copy(alpha = 0.35f)
+        val right = size.width - dataStroke / 2
+        val left = labelGutter.toPx().coerceAtMost(right)
+        val top = (labelHeight.toPx() + dataStroke) / 2
+        fun xAt(fraction: Float) = left + fraction * (right - left)
+        fun yAt(fraction: Float) = top + fraction * (size.height - 2 * top)
+
+        for (fraction in liveTideGridFractions) {
+            val x = xAt(fraction)
+            drawLine(gridColor, Offset(x, yAt(0f)), Offset(x, yAt(1f)), gridStroke)
+        }
+        for ((tick, label) in tickLabels) {
+            val y = yAt(axis.fractionFromTop(tick.toDouble()))
+            drawLine(gridColor, Offset(left, y), Offset(right, y), gridStroke)
+            drawText(label, topLeft = Offset(left - 6.dp.toPx() - label.size.width, y - label.size.height / 2f))
+        }
+
         val path = Path()
         tide.forEachIndexed { index, point ->
-            val x = (point.at-start).toFloat()/period*size.width
-            val y = size.height - ((point.heightCm-min)/span).toFloat()*(size.height-4)
-            if (index == 0 || point.at - tide[index - 1].at != 3_600_000L) path.moveTo(x,y) else path.lineTo(x,y)
+            val x = xAt(liveTideDayFraction(point.at, day))
+            val y = yAt(axis.fractionFromTop(point.heightCm))
+            if (index == 0 || point.at - tide[index - 1].at != 3_600_000L) path.moveTo(x, y) else path.lineTo(x, y)
         }
-        drawPath(path, Blue, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+        drawPath(path, Blue, style = Stroke(width = dataStroke))
+        val x = xAt(liveTideDayFraction(now, day))
+        drawLine(Color(0xFF9A4D19), Offset(x, yAt(0f)), Offset(x, yAt(1f)), dataStroke)
     }
-    TextLine("潮位 " + min.toInt() + "〜" + max.toInt() + " cm", Muted)
+    Row(Modifier.fillMaxWidth().padding(start = labelGutter, end = 1.dp)) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { TextLine("0時", Muted) }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { TextLine("12時", Muted) }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { TextLine("24時", Muted) }
+    }
+    TextLine("橙線は現在時刻", Color(0xFF9A4D19))
 }
 
 @Composable
