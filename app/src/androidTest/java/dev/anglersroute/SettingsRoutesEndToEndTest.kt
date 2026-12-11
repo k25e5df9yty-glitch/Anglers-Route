@@ -60,19 +60,19 @@ class SettingsRoutesEndToEndTest : JournalUi() {
     @Test
     fun recordingConditionsSettingSurvivesActivityRelaunch() {
         openSettings()
-        click(By.text("記録中の天気・風・潮 オン"))
-        await(By.text("記録中の天気・風・潮 オフ"))
+        click(By.text("釣行画面の天気・風・潮 オン"))
+        await(By.text("釣行画面の天気・風・潮 オフ"))
         assertFalse(store.showConditions())
 
         openSettings()
-        await(By.text("記録中の天気・風・潮 オフ"))
+        await(By.text("釣行画面の天気・風・潮 オフ"))
     }
 
     @Test
     fun verifyRecordingConditionsAfterProcessRelaunch() {
         openSettings()
-        click(By.text("記録中の天気・風・潮 オフ"))
-        await(By.text("記録中の天気・風・潮 オン"))
+        click(By.text("釣行画面の天気・風・潮 オフ"))
+        await(By.text("釣行画面の天気・風・潮 オン"))
         assertEquals(true, store.showConditions())
     }
 

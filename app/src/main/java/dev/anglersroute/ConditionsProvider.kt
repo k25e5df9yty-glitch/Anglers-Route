@@ -26,7 +26,12 @@ private const val JMA_HOST = "https://www.data.jma.go.jp/kaiyou"
 private const val MARINE_SOURCE = "Open-Meteo Marine・Météo-France"
 
 object ConditionsProvider {
-    fun fetch(at: Long, coordinate: Coordinate): CatchConditions {
+    fun fetch(at: Long, coordinate: Coordinate): CatchConditions = fetch(at, coordinate, includeWaterTemperature = true)
+
+    internal fun fetchRecording(at: Long, coordinate: Coordinate): CatchConditions =
+        fetch(at, coordinate, includeWaterTemperature = false)
+
+    private fun fetch(at: Long, coordinate: Coordinate, includeWaterTemperature: Boolean): CatchConditions {
         val startOfDay = japanDayStart(at)
         val moon = ConditionValue(formatDecimal(lunarAge(at), "日"), DataKind.CALCULATED, "撮影時刻の月齢を概算")
         val tideName = ConditionValue(japaneseTideName(lunarElongation(startOfDay)), DataKind.CALCULATED, "日本水路協会の区分・日本時間0時の黄経差の概算")
@@ -43,7 +48,7 @@ object ConditionsProvider {
             )
         }
         val weather = weatherFor(at, coordinate)
-        val waterTemperature = marineFor(at, coordinate)
+        val waterTemperature = if (includeWaterTemperature) marineFor(at, coordinate) else null
         val tide = tideFor(startOfDay, coordinate)
         return CatchConditions(
             weather = weather.first,
@@ -89,7 +94,7 @@ object ConditionsProvider {
     private fun tideFor(day: Long, coordinate: Coordinate): TideResult {
         return fetchOr(JMA, { TideResult(emptyList(), it.kind, it.source) }) {
             val year = dateText(day, "yyyy")
-            val catalog = download("$JMA_HOST/db/tide/suisan/station$year.php")
+            val catalog = downloadConditionData("$JMA_HOST/db/tide/suisan/station$year.php")
             val stations = parseTideStations(catalog)
             if (stations.isEmpty()) throw IOException("Missing tide station list")
             val station = nearestTideStation(stations, coordinate)
@@ -97,7 +102,7 @@ object ConditionsProvider {
                 TideResult(emptyList(), DataKind.OUTSIDE_COVERAGE, "$JMA・50 km以内に掲載地点なし")
             } else {
                 val source = "$JMA・${station.name}・潮位表基準面"
-                val file = download("$JMA_HOST/data/db/tide/suisan/txt/$year/${station.code}.txt")
+                val file = downloadConditionData("$JMA_HOST/data/db/tide/suisan/txt/$year/${station.code}.txt")
                 val points = parseHourlyTide(file, station.code, day)
                 TideResult(points, if (points.isEmpty()) DataKind.UNAVAILABLE else DataKind.FORECAST, source)
             }
@@ -109,7 +114,7 @@ object ConditionsProvider {
         val time = dateText(at, "yyyy-MM-dd'T'HH':00'")
         val url = "$host?latitude=${weatherCoordinate(coordinate.latitude)}&longitude=${weatherCoordinate(coordinate.longitude)}" +
             "&start_date=$date&end_date=$date&hourly=$fields&timezone=Asia%2FTokyo$options"
-        val response = JSONObject(download(url))
+        val response = JSONObject(downloadConditionData(url))
         val hourly = response.getJSONObject("hourly")
         val times = hourly.getJSONArray("time")
         val latitude = response.optDouble("latitude")
@@ -131,28 +136,28 @@ object ConditionsProvider {
     } catch (_: JSONException) {
         unavailable(ConditionValue(null, DataKind.UNAVAILABLE, "$source・応答を読み取れません・再取得可能"))
     }
+}
 
-    private fun download(url: String): String {
-        val connection = URL(url).openConnection() as HttpsURLConnection
-        try {
-            connection.connectTimeout = 7_000
-            connection.readTimeout = 7_000
-            connection.instanceFollowRedirects = false
-            if (connection.responseCode != 200) throw ResponseError(connection.responseCode)
-            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                val buffer = CharArray(4_096)
-                val content = StringBuilder()
-                while (true) {
-                    val count = reader.read(buffer)
-                    if (count == -1) break
-                    if (content.length + count > 512_000) throw IOException("Response exceeds limit")
-                    content.append(buffer, 0, count)
-                }
-                content.toString()
+internal fun downloadConditionData(url: String): String {
+    val connection = URL(url).openConnection() as HttpsURLConnection
+    try {
+        connection.connectTimeout = 7_000
+        connection.readTimeout = 7_000
+        connection.instanceFollowRedirects = false
+        if (connection.responseCode != 200) throw ResponseError(connection.responseCode)
+        return connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+            val buffer = CharArray(4_096)
+            val content = StringBuilder()
+            while (true) {
+                val count = reader.read(buffer)
+                if (count == -1) break
+                if (content.length + count > 512_000) throw IOException("Response exceeds limit")
+                content.append(buffer, 0, count)
             }
-        } finally {
-            connection.disconnect()
+            content.toString()
         }
+    } finally {
+        connection.disconnect()
     }
 }
 
