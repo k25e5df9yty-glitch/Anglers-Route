@@ -639,20 +639,19 @@ private fun RecordingTidePager(
         val day = days[page]
         val today = day == days[RECORDING_TIDE_SIDE_DAYS]
         val tide = result?.getOrNull()?.get(day)
+        val retryable = result?.isFailure == true ||
+            (tide?.kind == DataKind.UNAVAILABLE && tide.source.contains("再取得可能"))
         Column(Modifier.fillMaxWidth().heightIn(min = 158.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             TextLine(japanDate(day, "M月d日（E）") + if (today) " 今日" else "")
             TextLine(tideNameAt(day), Muted)
             when {
                 result == null -> TextLine("潮位を取得中", Muted)
-                tide == null -> TextLine("潮位を取得できませんでした。", Muted)
+                retryable || tide == null -> TextLine("潮位を取得できませんでした。", Muted)
                 tide.points.size > 1 -> CurrentTide(tide.points, day, now.takeIf { today })
                 tide.kind == DataKind.OUTSIDE_COVERAGE -> TextLine("潮位 対象外", Muted)
                 else -> TextLine("この日の潮位データはありません。", Muted)
             }
-            if (result?.isFailure == true ||
-                (tide?.kind == DataKind.UNAVAILABLE && tide.source.contains("再取得可能"))) {
-                Action("潮位を再取得", retry, false)
-            }
+            if (retryable) Action("潮位を再取得", retry, false)
         }
     }
 }

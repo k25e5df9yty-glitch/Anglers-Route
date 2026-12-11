@@ -257,6 +257,7 @@ internal fun parseHourlyTides(text: String, code: String, days: List<Long>): Map
                 ?.takeIf { it.isFinite() && it != 999.0 } ?: return@mapNotNull null
             TidePoint(day + hour * HOUR_MS, height)
         }
+        if (samples.size == byDate.size) break
     }
     return days.associateWith { samples[it].orEmpty() }
 }
