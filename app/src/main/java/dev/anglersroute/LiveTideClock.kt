@@ -19,3 +19,8 @@ internal fun millisUntilNextMinute(at: Long): Long = 60_000L - at.mod(60_000L)
 
 internal fun liveTideDayFraction(at: Long, japanDayStart: Long): Float =
     ((at - japanDayStart).toDouble() / LIVE_TIDE_DAY_MS).coerceIn(0.0, 1.0).toFloat()
+
+internal const val RECORDING_TIDE_SIDE_DAYS = 7
+
+internal fun recordingTideDays(todayStart: Long): List<Long> =
+    (-RECORDING_TIDE_SIDE_DAYS..RECORDING_TIDE_SIDE_DAYS).map { todayStart + it * LIVE_TIDE_DAY_MS }

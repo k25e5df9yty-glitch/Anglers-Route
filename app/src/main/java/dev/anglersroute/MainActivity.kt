@@ -19,6 +19,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -78,9 +80,9 @@ class MainActivity : ComponentActivity() {
 
 private val Blue = Color(0xFF1C529D)
 private val Ink = Color(0xFF182D3D)
-private val Muted = Color(0xFF465867)
+internal val Muted = Color(0xFF465867)
 private val Rule = Color(0xFFD5DEEA)
-private val Paper = Color(0xFFFAF9F5)
+internal val Paper = Color(0xFFFAF9F5)
 private val White = Color.White
 private val Tokyo = TimeZone.getTimeZone("Asia/Tokyo")
 
@@ -99,11 +101,15 @@ private sealed interface Page {
     data class Photo(val id: Long) : Page
     data class Edit(val id: Long? = null) : Page
     data object Gear : Page
+    data object Places : Page
+    data class PlaceEditor(val id: Long? = null) : Page
 }
 
 private fun Page.savedKey(): String = when (this) {
     Page.Home -> "home"
     Page.Gear -> "gear"
+    Page.Places -> "places"
+    is Page.PlaceEditor -> "place-edit:" + (id?.toString() ?: "")
     is Page.TripDetail -> "trip:$id"
     is Page.Route -> "route:$id"
     is Page.Photo -> "photo:$id"
@@ -114,6 +120,8 @@ private fun pageFromKey(key: String): Page {
     val id = key.substringAfter(':', "").toLongOrNull()
     return when (key.substringBefore(':')) {
         "gear" -> Page.Gear
+        "places" -> Page.Places
+        "place-edit" -> Page.PlaceEditor(id)
         "trip" -> Page.TripDetail(requireNotNull(id))
         "route" -> Page.Route(requireNotNull(id))
         "photo" -> Page.Photo(requireNotNull(id))
@@ -132,7 +140,8 @@ private fun JournalApp(store: JournalStore) {
     val (trips, catches) = snapshot
     val tripIndex = remember(trips) { trips.associateBy(Trip::id) }
     val catchIndex = remember(catches) { catches.associateBy(Catch::id) }
-    val active = trips.firstOrNull { it.endedAt == null }
+    val active by store.currentTrip.collectAsState()
+    val places by store.placesState.collectAsState()
     val recordingError by store.recordingError.collectAsState()
     val recordingRunning by store.recordingRunning.collectAsState()
     val catalog = remember(version) { store.catalog() }
@@ -204,7 +213,8 @@ private fun JournalApp(store: JournalStore) {
                             pages.add(if (tab == Tab.JOURNAL) Page.TripDetail(it) else Page.Route(it))
                         }
                     }
-                    Tab.RECORD -> RecordingScreen(active, recordingError, recordingRunning, store.showConditions(),
+                    Tab.RECORD -> RecordingScreen(active, recordingError, recordingRunning, store.showConditions(), places,
+                        onPlaces = { pages.add(Page.Places) },
                         readPoint = { id -> withContext(Dispatchers.IO) { store.lastPoint(id) } }, version, start,
                         stop = { expected ->
                             if (store.finishTrip(expected.id, System.currentTimeMillis())) {
@@ -216,7 +226,20 @@ private fun JournalApp(store: JournalStore) {
                             }
                         })
                     Tab.SETTINGS -> SettingsScreen(store.carAddress(), store.showConditions(), store::setCarAddress,
-                        store::setShowConditions, onGear = { pages.add(Page.Gear) })
+                        store::setShowConditions, onGear = { pages.add(Page.Gear) }, onPlaces = { pages.add(Page.Places) })
+                }
+                Page.Places -> SavedPlacesScreen(places, { pages.add(Page.PlaceEditor()) },
+                    { pages.add(Page.PlaceEditor(it)) },
+                    { if (!runCatching { store.setHomePlace(it) }.getOrDefault(false)) message = "ホームを設定できませんでした。" },
+                    { if (!runCatching { store.deletePlace(it) }.getOrDefault(false)) message = "地点を削除できませんでした。" },
+                    back)
+                is Page.PlaceEditor -> {
+                    val place = places.firstOrNull { it.id == page.id }
+                    if (page.id == null || place != null) SavedPlaceEditor(place, onSave = { name, location ->
+                        if (runCatching { store.savePlace(page.id, name, location) }.getOrDefault(false)) back()
+                        else message = "地点を保存できませんでした。"
+                    }, onBack = back)
+                    else Action("‹ 戻る", back, false)
                 }
                 Page.Gear -> GearSettings(catalog, { kind, name -> store.updateGear(kind, name) },
                     { kind, name -> store.updateGear(kind, name, remove = true) }, back)
@@ -494,12 +517,17 @@ private fun TripEditDialog(trip: Trip, onSave: (String, String) -> Boolean, dism
 
 @Composable
 private fun RecordingScreen(
-    active: Trip?, error: String?, running: Boolean, showConditions: Boolean, readPoint: suspend (Long) -> TrackPoint?,
-    version: Long, start: () -> Unit, stop: (Trip) -> Unit
+    active: Trip?, error: String?, running: Boolean, showConditions: Boolean, places: List<SavedPlace>,
+    onPlaces: () -> Unit, readPoint: suspend (Long) -> TrackPoint?, version: Long, start: () -> Unit, stop: (Trip) -> Unit
 ) {
     var confirm by rememberSaveable { mutableStateOf(false) }
-    val point by loadState<TrackPoint?>(null, active?.id, version) { active?.let { readPoint(it.id) } }
-    val coordinate = point?.coordinate
+    val point = key(active?.id, active?.startedAt) {
+        val fix by loadState<TrackPoint?>(null, version) { active?.let { readPoint(it.id) } }
+        fix
+    }
+    var selectedPlace by rememberSaveable(active?.id, active?.startedAt) { mutableStateOf<Long?>(null) }
+    var pickingPlace by rememberSaveable { mutableStateOf(false) }
+    val target = recordingConditionsTarget(active, point, places, selectedPlace)
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
@@ -512,12 +540,32 @@ private fun RecordingScreen(
         }
     }
     val tideDay = japanDayStart(now)
-    val cell = coordinate?.let { (it.latitude * 10).toInt() to (it.longitude * 10).toInt() }
-    val conditions by loadState<CatchConditions?>(null, active?.id, showConditions, cell, tideDay) {
-        if (active != null && showConditions && coordinate != null) withContext(Dispatchers.IO) {
-            runCatching { ConditionsProvider.fetch(System.currentTimeMillis(), coordinate) }.getOrNull()
-        } else null
-    }
+    val requestTime = now
+    val tideDays = remember(tideDay) { recordingTideDays(tideDay) }
+    var retryWeather by remember { mutableIntStateOf(0) }
+    var retryTides by remember { mutableIntStateOf(0) }
+    val locationKey = if (showConditions) when (target) {
+        is RecordingConditionsTarget.Saved -> target.place.id to target.coordinate
+        is RecordingConditionsTarget.Measured -> Triple(target.trip.id, target.trip.startedAt,
+            (target.coordinate.latitude * 10).toInt() to (target.coordinate.longitude * 10).toInt())
+        null -> null
+    } else null
+    val conditions = if (target != null && locationKey != null) {
+        key(locationKey, requestTime / 3_600_000L, retryWeather) {
+            val result by loadState<Result<CatchConditions>?>(null) {
+                withContext(Dispatchers.IO) { runCatching { ConditionsProvider.fetchRecordingWeather(requestTime, target.coordinate) } }
+            }
+            result
+        }
+    } else null
+    val tides = if (target != null && locationKey != null) {
+        key(locationKey, tideDay, retryTides) {
+            val result by loadState<Result<Map<Long, TideResult>>?>(null) {
+                withContext(Dispatchers.IO) { runCatching { ConditionsProvider.fetchRecordingTides(tideDays, target.coordinate) } }
+            }
+            result
+        }
+    } else null
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -537,20 +585,43 @@ private fun RecordingScreen(
             }
             if (error != null) TextLine(error, Color(0xFF8D342A))
             if (active != null && !running) Action("記録を再試行", start, false)
-            if (showConditions && active != null) {
+            if (showConditions) {
                 Divider()
-                TextLine("現在地付近の天気・風・潮", Blue)
-                TextLine(conditions?.weather?.value ?: "天気 未取得", Muted)
-                TextLine(conditions?.wind?.value ?: "風 未取得", Muted)
-                TextLine(conditions?.tideName?.value ?: "潮名 未取得", Muted)
-                conditions?.tide?.filter { it.at >= tideDay && it.at < tideDay + LIVE_TIDE_DAY_MS }
-                    ?.takeIf { it.size > 1 }?.let { CurrentTide(it, tideDay, now) }
+                if (active == null) {
+                    if (places.none(SavedPlace::isHome)) Action("登録地点を管理", onPlaces, false)
+                    if (places.isNotEmpty()) Action("表示地点を選ぶ", { pickingPlace = true }, false)
+                }
+                when (target) {
+                    null -> if (active != null) TextLine("現在地の天気・風・潮は測位後に表示します。", Muted)
+                    else TextLine("登録地点の天気・風・潮を表示できます。", Muted)
+                    is RecordingConditionsTarget.Saved -> TextLine(target.place.name + if (target.place.isHome) "（ホーム）" else "", Blue)
+                    is RecordingConditionsTarget.Measured -> TextLine("現在地付近の天気・風・潮", Blue)
+                }
+                if (target != null) {
+                    val data = conditions?.getOrNull()
+                    if (conditions == null) TextLine("天気・風を取得中", Muted)
+                    if (conditions?.isFailure == true) TextLine("天気・風を取得できませんでした。", Muted)
+                    if (data != null) {
+                        TextLine(data.weather?.value ?: "天気 未取得", Muted)
+                        TextLine(data.wind?.value ?: "風 未取得", Muted)
+                    }
+                    if (conditions?.isFailure == true || data?.transientFailure() == true) {
+                        Action("天気・風を再取得", { retryWeather++ }, false)
+                    }
+                    key(active?.id, active?.startedAt, tideDay) {
+                        RecordingTidePager(tideDays, now, tides) { retryTides++ }
+                    }
+                }
             }
         }
         Action(if (active == null) "● 釣行を開始" else "■ 釣行を終了",
             if (active == null) start else ({ confirm = true }), active == null,
             Modifier.widthIn(max = 246.dp).fillMaxWidth().heightIn(min = 56.dp).align(Alignment.CenterHorizontally))
     }
+    if (pickingPlace && active == null) SavedPlacePicker(places, { id ->
+        selectedPlace = id
+        pickingPlace = false
+    }, { pickingPlace = false })
     if (confirm && active != null) AlertPanel("釣行を終了しますか？", "終了して保存", {
         confirm = false
         stop(active)
@@ -558,7 +629,35 @@ private fun RecordingScreen(
 }
 
 @Composable
-private fun CurrentTide(tide: List<TidePoint>, day: Long, now: Long) {
+private fun RecordingTidePager(
+    days: List<Long>, now: Long, result: Result<Map<Long, TideResult>>?, retry: () -> Unit
+) {
+    val pager = rememberPagerState(initialPage = RECORDING_TIDE_SIDE_DAYS) { days.size }
+    TextLine("タイドグラフ 前後7日", Blue)
+    TextLine("左右にスワイプして日付を切り替え", Muted)
+    HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth()) { page ->
+        val day = days[page]
+        val today = day == days[RECORDING_TIDE_SIDE_DAYS]
+        val tide = result?.getOrNull()?.get(day)
+        val retryable = result?.isFailure == true ||
+            (tide?.kind == DataKind.UNAVAILABLE && tide.source.contains("再取得可能"))
+        Column(Modifier.fillMaxWidth().heightIn(min = 158.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextLine(japanDate(day, "M月d日（E）") + if (today) " 今日" else "")
+            TextLine(tideNameAt(day), Muted)
+            when {
+                result == null -> TextLine("潮位を取得中", Muted)
+                retryable || tide == null -> TextLine("潮位を取得できませんでした。", Muted)
+                tide.points.size > 1 -> CurrentTide(tide.points, day, now.takeIf { today })
+                tide.kind == DataKind.OUTSIDE_COVERAGE -> TextLine("潮位 対象外", Muted)
+                else -> TextLine("この日の潮位データはありません。", Muted)
+            }
+            if (retryable) Action("潮位を再取得", retry, false)
+        }
+    }
+}
+
+@Composable
+private fun CurrentTide(tide: List<TidePoint>, day: Long, now: Long?) {
     val axis = remember(tide) { LiveTideHeightAxis(tide.minOf { it.heightCm }, tide.maxOf { it.heightCm }) }
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = TextStyle(color = Muted, fontSize = 12.sp)
@@ -599,21 +698,23 @@ private fun CurrentTide(tide: List<TidePoint>, day: Long, now: Long) {
             if (index == 0 || point.at - tide[index - 1].at != 3_600_000L) path.moveTo(x, y) else path.lineTo(x, y)
         }
         drawPath(path, Blue, style = Stroke(width = dataStroke))
-        val x = xAt(liveTideDayFraction(now, day))
-        drawLine(Color(0xFF9A4D19), Offset(x, yAt(0f)), Offset(x, yAt(1f)), dataStroke)
+        if (now != null) {
+            val x = xAt(liveTideDayFraction(now, day))
+            drawLine(Color(0xFF9A4D19), Offset(x, yAt(0f)), Offset(x, yAt(1f)), dataStroke)
+        }
     }
     Row(Modifier.fillMaxWidth().padding(start = labelGutter, end = 1.dp)) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { TextLine("0時", Muted) }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { TextLine("12時", Muted) }
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { TextLine("24時", Muted) }
     }
-    TextLine("橙線は現在時刻", Color(0xFF9A4D19))
+    if (now != null) TextLine("橙線は現在時刻", Color(0xFF9A4D19))
 }
 
 @Composable
 private fun SettingsScreen(
     carAddress: String?, conditions: Boolean, onCar: (String?) -> Unit,
-    onConditions: (Boolean) -> Unit, onGear: () -> Unit
+    onConditions: (Boolean) -> Unit, onGear: () -> Unit, onPlaces: () -> Unit
 ) {
     val context = LocalContext.current
     var list by remember { mutableStateOf<List<Pair<String,String>>?>(null) }
@@ -642,13 +743,15 @@ private fun SettingsScreen(
             TextLine(if (carAddress == null) "車載機器 未選択" else "車載機器 選択済み・次回の記録から適用", Muted)
             bluetoothHelp?.let { TextLine(it, Muted) }
             Divider()
-            Action(if (conditions) "記録中の天気・風・潮 オン" else "記録中の天気・風・潮 オフ", { onConditions(!conditions) }, false)
+            Action(if (conditions) "釣行画面の天気・風・潮 オン" else "釣行画面の天気・風・潮 オフ", { onConditions(!conditions) }, false)
+            Action("登録地点を管理", onPlaces, false)
             Action("タックルを管理", onGear, false)
             if (Build.VERSION.SDK_INT >= 33) Action("記録中の通知を許可", {
                 notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             }, false)
             TextLine("表示時刻 日本時間", Muted)
-            TextLine("気象・海面水温の取得には、釣果の日時と付近のおおまかな座標を外部データ提供元に送ります。", Muted)
+            TextLine("釣果の気象・海面水温の取得には、撮影日時と付近のおおまかな座標を外部データ提供元に送ります。", Muted)
+            TextLine("釣行画面の気象取得には登録地点や測位場所のおおまかな座標を外部サービスに、地点検索には検索語を国土地理院に送ります。", Muted)
         }
     }
     list?.let { devices ->
@@ -688,20 +791,20 @@ private fun SearchPanel(query: String, day: String, dismiss: () -> Unit, apply: 
 }
 
 @Composable
-private fun Heading(value: String) =
+internal fun Heading(value: String) =
     BasicText(value, style = TextStyle(Ink, 25.sp, FontWeight.Bold))
 
 @Composable
-private fun TextLine(value: String, color: Color = Ink) =
+internal fun TextLine(value: String, color: Color = Ink) =
     BasicText(value, style = TextStyle(color, 14.sp, lineHeight = 20.sp))
 
 @Composable
-private fun Divider() {
+internal fun Divider() {
     Spacer(Modifier.fillMaxWidth().height(1.dp).background(Rule))
 }
 
 @Composable
-private fun Action(label: String, action: () -> Unit, filled: Boolean = true, modifier: Modifier = Modifier) {
+internal fun Action(label: String, action: () -> Unit, filled: Boolean = true, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(100)
     Box(modifier.heightIn(min = 48.dp).clip(shape).background(if (filled) Blue else Color.Transparent)
         .then(if (filled) Modifier else Modifier.border(1.dp, Blue, shape))
@@ -712,7 +815,7 @@ private fun Action(label: String, action: () -> Unit, filled: Boolean = true, mo
 }
 
 @Composable
-private fun JournalInput(label: String, value: String, set: (String) -> Unit, singleLine: Boolean = true) {
+internal fun JournalInput(label: String, value: String, set: (String) -> Unit, singleLine: Boolean = true) {
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         TextLine(label, Muted)
         BasicTextField(value, set,

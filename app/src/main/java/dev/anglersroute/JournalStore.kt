@@ -11,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class JournalStore private constructor(private val context: Context) :
-    SQLiteOpenHelper(context, "fishing-journal.db", null, 2) {
+    SQLiteOpenHelper(context, "fishing-journal.db", null, 3) {
 
     private val preferences = context.getSharedPreferences("journal-settings", Context.MODE_PRIVATE)
     private val mutableChanges = MutableStateFlow(0L)
@@ -20,6 +20,10 @@ class JournalStore private constructor(private val context: Context) :
     val recordingError = mutableRecordingError.asStateFlow()
     private val mutableRecordingRunning = MutableStateFlow(false)
     val recordingRunning = mutableRecordingRunning.asStateFlow()
+    private val mutableCurrentTrip by lazy { MutableStateFlow(activeTrip()) }
+    val currentTrip by lazy { mutableCurrentTrip.asStateFlow() }
+    private val mutablePlaces by lazy { MutableStateFlow(savedPlaces()) }
+    internal val placesState by lazy { mutablePlaces.asStateFlow() }
 
     fun setRecordingRunning(running: Boolean) { mutableRecordingRunning.value = running }
 
@@ -35,15 +39,65 @@ class JournalStore private constructor(private val context: Context) :
         db.execSQL("CREATE INDEX catches_by_trip ON catches(trip, at)")
         db.execSQL("CREATE TABLE parking(trip INTEGER NOT NULL REFERENCES trips(id), at INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, confirmed INTEGER NOT NULL, rejected INTEGER NOT NULL, PRIMARY KEY(trip, at))")
         db.execSQL("CREATE TABLE notes(id INTEGER PRIMARY KEY, trip INTEGER NOT NULL REFERENCES trips(id), at INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, text TEXT NOT NULL)")
+        createSavedPlaces(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE trips ADD COLUMN route_deleted INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 3) createSavedPlaces(db)
+    }
+
+    private fun createSavedPlaces(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE saved_places(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, location_name TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, is_home INTEGER NOT NULL DEFAULT 0 CHECK(is_home IN (0, 1)))")
+        db.execSQL("CREATE UNIQUE INDEX one_home_place ON saved_places(is_home) WHERE is_home=1")
     }
 
     private fun changed() { synchronized(mutableChanges) { mutableChanges.value++ } }
 
     fun activeTrip(): Trip? = query("SELECT * FROM trips WHERE ended IS NULL", read = Cursor::toTrip).singleOrNull()
+    internal fun savedPlaces(): List<SavedPlace> = query("SELECT * FROM saved_places ORDER BY is_home DESC, id") {
+        SavedPlace(it.long("id"), it.string("name"), PlaceSearchResult(it.string("location_name"), requireNotNull(it.coordinate())), it.long("is_home") == 1L)
+    }
+
+    @Synchronized
+    internal fun savePlace(id: Long?, name: String, location: PlaceSearchResult): Boolean {
+        val label = name.trim()
+        if (label.isEmpty()) return false
+        val values = ContentValues().apply {
+            put("name", label)
+            put("location_name", location.name)
+            coordinate(location.coordinate)
+        }
+        val database = writableDatabase
+        val saved = if (id == null) database.insertOrThrow("saved_places", null, values) > 0
+        else database.update("saved_places", values, "id=?", arrayOf(id.toString())) == 1
+        if (saved) mutablePlaces.value = savedPlaces()
+        return saved
+    }
+
+    @Synchronized
+    internal fun setHomePlace(id: Long): Boolean {
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            database.execSQL("UPDATE saved_places SET is_home=0 WHERE is_home=1 AND id<>?", arrayOf(id))
+            val values = ContentValues().apply { put("is_home", 1) }
+            if (database.update("saved_places", values, "id=?", arrayOf(id.toString())) != 1) return false
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+        mutablePlaces.value = savedPlaces()
+        return true
+    }
+
+    @Synchronized
+    internal fun deletePlace(id: Long): Boolean {
+        val deleted = writableDatabase.delete("saved_places", "id=?", arrayOf(id.toString())) == 1
+        if (deleted) mutablePlaces.value = savedPlaces()
+        return deleted
+    }
+
     fun trips(): List<Trip> = query("SELECT * FROM trips ORDER BY started DESC, id DESC", read = Cursor::toTrip)
     fun points(id: Long): List<TrackPoint> = query("SELECT * FROM points WHERE trip=? ORDER BY at", id, read = Cursor::toPoint)
     fun lastPoint(id: Long): TrackPoint? =
@@ -53,15 +107,20 @@ class JournalStore private constructor(private val context: Context) :
     fun beginTrip(at: Long): Trip {
         activeTrip()?.let { return it }
         val id = writableDatabase.insertOrThrow("trips", null, ContentValues().apply { put("started", at); put("vehicle", carAddress()) })
+        val trip = Trip(id, at, null)
+        mutableCurrentTrip.value = trip
         changed()
-        return Trip(id, at, null)
+        return trip
     }
 
     @Synchronized
     fun finishTrip(id: Long, at: Long): Boolean {
         val result = writableDatabase.update("trips", ContentValues().apply { put("ended", at) },
             "id=? AND ended IS NULL AND started<=?", arrayOf(id.toString(), at.toString())) == 1
-        if (result) changed()
+        if (result) {
+            mutableCurrentTrip.value = null
+            changed()
+        }
         return result
     }
 

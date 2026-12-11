@@ -29,8 +29,8 @@ object ConditionsProvider {
     fun fetch(at: Long, coordinate: Coordinate): CatchConditions {
         val startOfDay = japanDayStart(at)
         val moon = ConditionValue(formatDecimal(lunarAge(at), "日"), DataKind.CALCULATED, "撮影時刻の月齢を概算")
-        val tideName = ConditionValue(japaneseTideName(lunarElongation(startOfDay)), DataKind.CALCULATED, "日本水路協会の区分・日本時間0時の黄経差の概算")
-        if (coordinate.latitude !in 20.0..46.0 || coordinate.longitude !in 122.0..155.0) {
+        val tideName = ConditionValue(tideNameAt(startOfDay), DataKind.CALCULATED, "日本水路協会の区分・日本時間0時の黄経差の概算")
+        if (!coordinate.inJapanCoverage()) {
             val outside = ConditionValue(null, DataKind.OUTSIDE_COVERAGE, "日本周辺が対象")
             return CatchConditions(
                 weather = outside,
@@ -44,7 +44,7 @@ object ConditionsProvider {
         }
         val weather = weatherFor(at, coordinate)
         val waterTemperature = marineFor(at, coordinate)
-        val tide = tideFor(startOfDay, coordinate)
+        val tide = tideFor(listOf(startOfDay), coordinate).getValue(startOfDay)
         return CatchConditions(
             weather = weather.first,
             wind = weather.second,
@@ -55,6 +55,23 @@ object ConditionsProvider {
             tideKind = tide.kind,
             tideSource = tide.source,
         )
+    }
+
+    internal fun fetchRecordingWeather(at: Long, coordinate: Coordinate): CatchConditions {
+        val outside = ConditionValue(null, DataKind.OUTSIDE_COVERAGE, "日本周辺が対象")
+        val (weather, wind) = if (coordinate.inJapanCoverage()) weatherFor(at, coordinate) else outside to outside
+        return CatchConditions(weather = weather, wind = wind)
+    }
+
+    internal fun fetchRecordingTides(
+        days: List<Long>, coordinate: Coordinate, download: (String) -> String = ::downloadConditionData
+    ): Map<Long, TideResult> {
+        if (!coordinate.inJapanCoverage()) return days.associateWith {
+            TideResult(emptyList(), DataKind.OUTSIDE_COVERAGE, "日本周辺が対象")
+        }
+        return days.groupBy { dateText(it, "yyyy") }.values.flatMap { yearDays ->
+            tideFor(yearDays, coordinate, download).entries
+        }.associate { it.key to it.value }
     }
 
     private fun weatherFor(at: Long, coordinate: Coordinate): Pair<ConditionValue, ConditionValue> {
@@ -86,20 +103,23 @@ object ConditionsProvider {
         }
     }
 
-    private fun tideFor(day: Long, coordinate: Coordinate): TideResult {
-        return fetchOr(JMA, { TideResult(emptyList(), it.kind, it.source) }) {
-            val year = dateText(day, "yyyy")
+    private fun tideFor(
+        days: List<Long>, coordinate: Coordinate, download: (String) -> String = ::downloadConditionData
+    ): Map<Long, TideResult> {
+        return fetchOr(JMA, { issue -> days.associateWith { TideResult(emptyList(), issue.kind, issue.source) } }) {
+            val year = dateText(days.first(), "yyyy")
             val catalog = download("$JMA_HOST/db/tide/suisan/station$year.php")
             val stations = parseTideStations(catalog)
             if (stations.isEmpty()) throw IOException("Missing tide station list")
             val station = nearestTideStation(stations, coordinate)
             if (station == null) {
-                TideResult(emptyList(), DataKind.OUTSIDE_COVERAGE, "$JMA・50 km以内に掲載地点なし")
+                days.associateWith { TideResult(emptyList(), DataKind.OUTSIDE_COVERAGE, "$JMA・50 km以内に掲載地点なし") }
             } else {
                 val source = "$JMA・${station.name}・潮位表基準面"
                 val file = download("$JMA_HOST/data/db/tide/suisan/txt/$year/${station.code}.txt")
-                val points = parseHourlyTide(file, station.code, day)
-                TideResult(points, if (points.isEmpty()) DataKind.UNAVAILABLE else DataKind.FORECAST, source)
+                parseHourlyTides(file, station.code, days).mapValues { (_, points) ->
+                    TideResult(points, if (points.isEmpty()) DataKind.UNAVAILABLE else DataKind.FORECAST, source)
+                }
             }
         }
     }
@@ -109,7 +129,7 @@ object ConditionsProvider {
         val time = dateText(at, "yyyy-MM-dd'T'HH':00'")
         val url = "$host?latitude=${weatherCoordinate(coordinate.latitude)}&longitude=${weatherCoordinate(coordinate.longitude)}" +
             "&start_date=$date&end_date=$date&hourly=$fields&timezone=Asia%2FTokyo$options"
-        val response = JSONObject(download(url))
+        val response = JSONObject(downloadConditionData(url))
         val hourly = response.getJSONObject("hourly")
         val times = hourly.getJSONArray("time")
         val latitude = response.optDouble("latitude")
@@ -131,34 +151,34 @@ object ConditionsProvider {
     } catch (_: JSONException) {
         unavailable(ConditionValue(null, DataKind.UNAVAILABLE, "$source・応答を読み取れません・再取得可能"))
     }
+}
 
-    private fun download(url: String): String {
-        val connection = URL(url).openConnection() as HttpsURLConnection
-        try {
-            connection.connectTimeout = 7_000
-            connection.readTimeout = 7_000
-            connection.instanceFollowRedirects = false
-            if (connection.responseCode != 200) throw ResponseError(connection.responseCode)
-            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                val buffer = CharArray(4_096)
-                val content = StringBuilder()
-                while (true) {
-                    val count = reader.read(buffer)
-                    if (count == -1) break
-                    if (content.length + count > 512_000) throw IOException("Response exceeds limit")
-                    content.append(buffer, 0, count)
-                }
-                content.toString()
+internal fun downloadConditionData(url: String): String {
+    val connection = URL(url).openConnection() as HttpsURLConnection
+    try {
+        connection.connectTimeout = 7_000
+        connection.readTimeout = 7_000
+        connection.instanceFollowRedirects = false
+        if (connection.responseCode != 200) throw ResponseError(connection.responseCode)
+        return connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+            val buffer = CharArray(4_096)
+            val content = StringBuilder()
+            while (true) {
+                val count = reader.read(buffer)
+                if (count == -1) break
+                if (content.length + count > 512_000) throw IOException("Response exceeds limit")
+                content.append(buffer, 0, count)
             }
-        } finally {
-            connection.disconnect()
+            content.toString()
         }
+    } finally {
+        connection.disconnect()
     }
 }
 
 private class ResponseError(val status: Int) : IOException()
 
-private data class TideResult(val points: List<TidePoint>, val kind: DataKind, val source: String)
+internal data class TideResult(val points: List<TidePoint>, val kind: DataKind, val source: String)
 
 private data class HourlyData(val values: JSONObject, val index: Int?, val coordinate: Coordinate?) {
     fun number(field: String): Double? {
@@ -224,18 +244,27 @@ private fun distanceKm(a: Coordinate, b: Coordinate): Double {
     return 12_742 * asin(sqrt(h.coerceIn(0.0, 1.0)))
 }
 
-internal fun parseHourlyTide(text: String, code: String, day: Long): List<TidePoint> {
-    val date = dateText(day, "yyMMdd").chunked(2).map(String::toInt)
-    val line = text.lineSequence().firstOrNull { row ->
-        row.length >= 80 && row.substring(78, 80) == code &&
-            row.substring(72, 78).chunked(2).map { it.trim().toIntOrNull() } == date
-    } ?: return emptyList()
-    return (0 until 24).mapNotNull { hour ->
-        val height = line.substring(hour * 3, hour * 3 + 3).trim().toDoubleOrNull()
-            ?.takeIf { it.isFinite() && it != 999.0 } ?: return@mapNotNull null
-        TidePoint(day + hour * HOUR_MS, height)
+internal fun parseHourlyTides(text: String, code: String, days: List<Long>): Map<Long, List<TidePoint>> {
+    val byDate = days.associateBy { dateText(it, "yyMMdd").chunked(2).map(String::toInt) }
+    val samples = mutableMapOf<Long, List<TidePoint>>()
+    for (row in text.lineSequence()) {
+        if (row.length < 80 || row.substring(78, 80) != code) continue
+        val date = row.substring(72, 78).chunked(2).map { it.trim().toIntOrNull() }
+        val day = byDate[date] ?: continue
+        if (day in samples) continue
+        samples[day] = (0 until 24).mapNotNull { hour ->
+            val height = row.substring(hour * 3, hour * 3 + 3).trim().toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it != 999.0 } ?: return@mapNotNull null
+            TidePoint(day + hour * HOUR_MS, height)
+        }
+        if (samples.size == byDate.size) break
     }
+    return days.associateWith { samples[it].orEmpty() }
 }
+
+internal fun tideNameAt(day: Long): String = japaneseTideName(lunarElongation(day))
+
+private fun Coordinate.inJapanCoverage(): Boolean = latitude in 20.0..46.0 && longitude in 122.0..155.0
 
 private val japanTimeZone = TimeZone.getTimeZone("Asia/Tokyo")
 

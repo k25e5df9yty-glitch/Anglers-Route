@@ -106,7 +106,7 @@ class ConditionsJob : JobService() {
 private fun ConditionValue?.transientFailure(): Boolean =
     this?.kind == DataKind.UNAVAILABLE && source.contains("再取得可能")
 
-private fun CatchConditions.transientFailure(): Boolean =
+internal fun CatchConditions.transientFailure(): Boolean =
     weather.transientFailure() || wind.transientFailure() || waterTemperature.transientFailure() ||
         (tideKind == DataKind.UNAVAILABLE && tideSource.contains("再取得可能"))
 

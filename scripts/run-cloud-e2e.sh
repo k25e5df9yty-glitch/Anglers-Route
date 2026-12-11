@@ -138,6 +138,9 @@ run_across_restart() {
 run_across_restart 'JournalEndToEndTest#recordTripWithPhoto' 'JournalEndToEndTest#verifyTripAfterRelaunch' grant-location
 run_across_restart 'SettingsRoutesEndToEndTest#recordingConditionsSettingSurvivesActivityRelaunch' \
     'SettingsRoutesEndToEndTest#verifyRecordingConditionsAfterProcessRelaunch'
+run_across_restart 'SavedPlacesEndToEndTest#savesHomeAndAnotherEditedLocation' \
+    'SavedPlacesEndToEndTest#restoresBothPlacesAfterProcessRestartAndDeletesOnlyHome'
+run_isolated 'SavedPlacesEndToEndTest#switchesFromSavedLocationToGpsAndBackToHome'
 
 for method in \
     opensAndCancelsPhotoEditorFromEveryTab \
