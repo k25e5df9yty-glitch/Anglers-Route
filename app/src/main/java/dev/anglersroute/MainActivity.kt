@@ -19,6 +19,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -539,16 +541,27 @@ private fun RecordingScreen(
     }
     val tideDay = japanDayStart(now)
     val requestTime = now
-    var retry by remember { mutableIntStateOf(0) }
-    val conditions = if (showConditions && target != null) {
-        val locationKey = when (target) {
-            is RecordingConditionsTarget.Saved -> target.place.id to target.coordinate
-            is RecordingConditionsTarget.Measured -> Triple(target.trip.id, target.trip.startedAt,
-                (target.coordinate.latitude * 10).toInt() to (target.coordinate.longitude * 10).toInt())
-        }
-        key(locationKey, tideDay, requestTime / 3_600_000L, retry) {
+    val tideDays = remember(tideDay) { recordingTideDays(tideDay) }
+    var retryWeather by remember { mutableIntStateOf(0) }
+    var retryTides by remember { mutableIntStateOf(0) }
+    val locationKey = if (showConditions) when (target) {
+        is RecordingConditionsTarget.Saved -> target.place.id to target.coordinate
+        is RecordingConditionsTarget.Measured -> Triple(target.trip.id, target.trip.startedAt,
+            (target.coordinate.latitude * 10).toInt() to (target.coordinate.longitude * 10).toInt())
+        null -> null
+    } else null
+    val conditions = if (target != null && locationKey != null) {
+        key(locationKey, requestTime / 3_600_000L, retryWeather) {
             val result by loadState<Result<CatchConditions>?>(null) {
-                withContext(Dispatchers.IO) { runCatching { ConditionsProvider.fetchRecording(requestTime, target.coordinate) } }
+                withContext(Dispatchers.IO) { runCatching { ConditionsProvider.fetchRecordingWeather(requestTime, target.coordinate) } }
+            }
+            result
+        }
+    } else null
+    val tides = if (target != null && locationKey != null) {
+        key(locationKey, tideDay, retryTides) {
+            val result by loadState<Result<Map<Long, TideResult>>?>(null) {
+                withContext(Dispatchers.IO) { runCatching { ConditionsProvider.fetchRecordingTides(tideDays, target.coordinate) } }
             }
             result
         }
@@ -586,20 +599,17 @@ private fun RecordingScreen(
                 }
                 if (target != null) {
                     val data = conditions?.getOrNull()
-                    if (conditions == null) TextLine("天気・風・潮を取得中", Muted)
-                    if (conditions?.isFailure == true) {
-                        TextLine("天気・風・潮を取得できませんでした。", Muted)
-                    }
+                    if (conditions == null) TextLine("天気・風を取得中", Muted)
+                    if (conditions?.isFailure == true) TextLine("天気・風を取得できませんでした。", Muted)
                     if (data != null) {
                         TextLine(data.weather?.value ?: "天気 未取得", Muted)
                         TextLine(data.wind?.value ?: "風 未取得", Muted)
-                        TextLine(data.tideName?.value ?: "潮名 未取得", Muted)
-                        val tide = data.tide.filter { it.at >= tideDay && it.at < tideDay + LIVE_TIDE_DAY_MS }
-                        if (tide.size > 1) CurrentTide(tide, tideDay, now)
-                        else TextLine(if (data.tideKind == DataKind.OUTSIDE_COVERAGE) "潮位 対象外" else "潮位 未取得", Muted)
                     }
                     if (conditions?.isFailure == true || data?.transientFailure() == true) {
-                        Action("再取得", { retry++ }, false)
+                        Action("天気・風を再取得", { retryWeather++ }, false)
+                    }
+                    key(active?.id, active?.startedAt, tideDay) {
+                        RecordingTidePager(tideDays, now, tides) { retryTides++ }
                     }
                 }
             }
@@ -619,7 +629,36 @@ private fun RecordingScreen(
 }
 
 @Composable
-private fun CurrentTide(tide: List<TidePoint>, day: Long, now: Long) {
+private fun RecordingTidePager(
+    days: List<Long>, now: Long, result: Result<Map<Long, TideResult>>?, retry: () -> Unit
+) {
+    val pager = rememberPagerState(initialPage = RECORDING_TIDE_SIDE_DAYS) { days.size }
+    TextLine("タイドグラフ 前後7日", Blue)
+    TextLine("左右にスワイプして日付を切り替え", Muted)
+    HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth()) { page ->
+        val day = days[page]
+        val today = day == days[RECORDING_TIDE_SIDE_DAYS]
+        val tide = result?.getOrNull()?.get(day)
+        Column(Modifier.fillMaxWidth().heightIn(min = 158.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextLine(japanDate(day, "M月d日（E）") + if (today) " 今日" else "")
+            TextLine(tideNameAt(day), Muted)
+            when {
+                result == null -> TextLine("潮位を取得中", Muted)
+                tide == null -> TextLine("潮位を取得できませんでした。", Muted)
+                tide.points.size > 1 -> CurrentTide(tide.points, day, now.takeIf { today })
+                tide.kind == DataKind.OUTSIDE_COVERAGE -> TextLine("潮位 対象外", Muted)
+                else -> TextLine("この日の潮位データはありません。", Muted)
+            }
+            if (result?.isFailure == true ||
+                (tide?.kind == DataKind.UNAVAILABLE && tide.source.contains("再取得可能"))) {
+                Action("潮位を再取得", retry, false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CurrentTide(tide: List<TidePoint>, day: Long, now: Long?) {
     val axis = remember(tide) { LiveTideHeightAxis(tide.minOf { it.heightCm }, tide.maxOf { it.heightCm }) }
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = TextStyle(color = Muted, fontSize = 12.sp)
@@ -660,15 +699,17 @@ private fun CurrentTide(tide: List<TidePoint>, day: Long, now: Long) {
             if (index == 0 || point.at - tide[index - 1].at != 3_600_000L) path.moveTo(x, y) else path.lineTo(x, y)
         }
         drawPath(path, Blue, style = Stroke(width = dataStroke))
-        val x = xAt(liveTideDayFraction(now, day))
-        drawLine(Color(0xFF9A4D19), Offset(x, yAt(0f)), Offset(x, yAt(1f)), dataStroke)
+        if (now != null) {
+            val x = xAt(liveTideDayFraction(now, day))
+            drawLine(Color(0xFF9A4D19), Offset(x, yAt(0f)), Offset(x, yAt(1f)), dataStroke)
+        }
     }
     Row(Modifier.fillMaxWidth().padding(start = labelGutter, end = 1.dp)) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { TextLine("0時", Muted) }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { TextLine("12時", Muted) }
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { TextLine("24時", Muted) }
     }
-    TextLine("橙線は現在時刻", Color(0xFF9A4D19))
+    if (now != null) TextLine("橙線は現在時刻", Color(0xFF9A4D19))
 }
 
 @Composable
